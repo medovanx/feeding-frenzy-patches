@@ -28,7 +28,8 @@ Close the game and run `python Patches/tools/patch_menu.py --restore`, or copy `
 ## How it works
 The game keeps its menus, art and settings in `FFArchive.saf`, and refuses to start if a file in it has been changed. Each file, and the archive's table of contents, carries an MD5 hash started from a state seeded with `FFAS` instead of the standard one, so an edited archive needs new hashes. [`tools/saf.py`](tools/saf.py) reads and writes the archive with those hashes; the format is described at the top of that file.
 
-- [`tools/bubble.py`](tools/bubble.py) draws the Online bubble. The bubble labels use a typeface that ships nowhere else, so the label is built from letters cut out of the Game Options and High Scores bubbles (the n is the h of "High" with its tall stem cut down), set on the Game Options bubble with its label painted out.
+- [`tools/bubble.py`](tools/bubble.py) draws the Online bubble. The bubble labels use a typeface that ships nowhere else, so the label is built from letters cut out of the Game Options and High Scores bubbles (the n is the h of "High" with its tall stem cut down), set on the Game Options bubble with its label painted out. Every other pixel is the game's own.
+- [`tools/check_bubble.py`](tools/check_bubble.py) proves the method: it takes the Game Options bubble apart the same way, puts "Game Options" back together from the cut letters, and compares it with the game's file (it matches pixel for pixel).
 - [`tools/patch_menu.py`](tools/patch_menu.py) adds the Online bubble to `config/mainmenu.xml` and writes the patched archive.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.

@@ -12,9 +12,11 @@ of the existing bubbles, in the player's copy of the game:
     e        the e of "Game"                (Game Options bubble)
 
 The empty bubble is the Game Options bubble with its label painted out, so the
-letters keep their size. The glint the game paints over the "ns" of Options is
-why the n and the e are not taken from there. Nothing from the game is stored
-in this repo.
+letters keep their size: every pixel the old label did not touch is the game's
+own, and the hole is filled from the pixels around it. The glint the game
+paints over the "ns" of Options is why the n and the e are not taken from
+there. check_bubble.py rebuilds the Game Options bubble this way and compares
+it with the game's file. Nothing from the game is stored in this repo.
 """
 
 from __future__ import annotations
@@ -67,29 +69,25 @@ def ring_profile(img: np.ndarray, cx: float, cy: float, radius: float) -> np.nda
     return np.stack([np.convolve(padded[:, c], kernel, mode="valid") for c in range(4)], axis=1)
 
 
-def empty_bubble(img: np.ndarray, cx: float, cy: float, radius: float, profile: np.ndarray) -> np.ndarray:
-    """The bubble with its label (and glint) removed; the rim and any glow stay as drawn."""
-    h, w, _ = img.shape
-    yy, xx = np.mgrid[:h, :w]
-    dist = np.hypot(yy - cy, xx - cx)
-    n = len(profile)
-    d = np.clip(dist, 0, n - 1.001)
-    lo = d.astype(int)
-    frac = (d - lo)[..., None]
-    rebuilt = profile[lo] * (1 - frac) + profile[np.minimum(lo + 1, n - 1)] * frac
-    weight = np.clip((radius - 6 - dist) / 3, 0, 1)[..., None]
-    return rebuilt * weight + img * (1 - weight)
-
-
 def _ink(img: np.ndarray, profile: np.ndarray, cx: float, cy: float) -> np.ndarray:
-    """How much of each pixel is label (letters, their dark edge and shadow) rather than bubble."""
+    """1 where a pixel is part of the label (letters, their dark edge and shadow), else 0.
+
+    A pixel belongs to the label when it differs from the bare bubble at its
+    distance from the centre by more than the bubble's own grain. The mask is
+    hard on purpose: a letter is then moved with every pixel that makes it up,
+    shadow tail included, and put back exactly as it was drawn.
+    """
     h, w, _ = img.shape
     yy, xx = np.mgrid[:h, :w]
     dist = np.hypot(yy - cy, xx - cx)
     ring = np.clip(dist.round().astype(int), 0, len(profile) - 1)
-    ink = np.clip((img[..., 3] - profile[ring][..., 3] - 8) / 50, 0, 1)
+    diff = np.abs(img - profile[ring]).max(axis=2)
+    mask = diff > 6
+    grown = mask.copy()
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        grown |= np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
     # The rim's reflection is not part of any letter.
-    return ink * np.clip((len(profile) - 8 - dist) / 2, 0, 1)
+    return (grown & (dist < len(profile) - 7)).astype(np.float32)
 
 
 def _fill_components(img: np.ndarray) -> np.ndarray:
@@ -153,9 +151,6 @@ class Source:
     def cut(self, ids: list[int]) -> tuple[np.ndarray, np.ndarray]:
         """(pixels, weight) of the given letters, cropped to them."""
         mask = np.isin(self.owner, ids)
-        # Keep the letter's edge and shadow, which reach at most 3 pixels below its fill.
-        fill_rows = np.nonzero(np.isin(self.fill, ids).any(axis=1))[0]
-        mask[fill_rows.max() + 4 :] = False
         weight = self.ink * mask
         ys, xs = np.nonzero(weight > 0.02)
         y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
@@ -182,6 +177,8 @@ def _h_parts(src: Source, h_id: int) -> tuple[Glyph, Glyph]:
     """Make an l and an n out of the h of "High"."""
     pixels, weight, (ox, oy) = src.cut([h_id])
     fill = src.fill[oy : oy + pixels.shape[0], ox : ox + pixels.shape[1]] == h_id
+    # Below "High" lies "Scores"; keep only the h's own edge and shadow (3 rows under it).
+    weight[np.nonzero(fill.any(axis=1))[0].max() + 4 :] = 0
     top = np.nonzero(fill.any(axis=1))[0][0]
     stem_cols = np.nonzero(fill[top : top + 3].any(axis=0))[0]
     stem_r = stem_cols.max()
@@ -230,6 +227,7 @@ def letters(archive, state: str) -> dict[str, Glyph]:
     Keys are the letter, with the source word where one letter has two sources
     ("i:High", "i:Options").
     """
+    # None of the letters used sat under a glint, so they are cut as drawn.
     options = Source(archive.get(OPTIONS.format(state)), archive.get(OPTIONS.format("normal")))
     high = Source(archive.get(HIGH_SCORES.format(state)), archive.get(HIGH_SCORES.format("normal")))
 
@@ -267,9 +265,10 @@ def word(lib: dict[str, Glyph], spelling: list[str]) -> list[Glyph]:
 ONLINE = ["O", "n", "l", "i:Options", "n", "e"]
 
 
-def _compose(base: np.ndarray, glyphs: list[Glyph], centre_x: float, baseline: int) -> np.ndarray:
+def _compose(base: np.ndarray, glyphs: list[Glyph], centre_x: float, baseline: int, gaps=None) -> np.ndarray:
     widths = [g.fill_x1 - g.fill_x0 + 1 for g in glyphs]
-    total = sum(widths) + GAP * (len(glyphs) - 1)
+    gaps = list(gaps) if gaps is not None else [GAP] * (len(glyphs) - 1)
+    total = sum(widths) + sum(gaps)
     pen = round(centre_x - total / 2)
     out = base.copy()
     for g, w in zip(glyphs, widths):
@@ -280,35 +279,56 @@ def _compose(base: np.ndarray, glyphs: list[Glyph], centre_x: float, baseline: i
         region = out[y0 : y0 + h, x0 : x0 + wd]
         wgt = g.weight[..., None]
         region[:] = g.pixels * wgt + region * (1 - wgt)
-        pen += w + GAP
+        pen += w + (gaps.pop(0) if gaps else 0)
     return out
 
 
-def _glint(size: tuple[int, int], cx: float, cy: float, r: float) -> np.ndarray:
-    """The soft white glow every bubble has low on its right, over the label."""
-    w, h = size
-    yy, xx = np.mgrid[:h, :w]
-    d2 = ((xx - (cx + r * 0.30)) / (r * 0.10)) ** 2 + ((yy - (cy + r * 0.50)) / (r * 0.13)) ** 2
-    out = np.zeros((h, w, 4), np.float32)
-    out[..., :3] = 255
-    out[..., 3] = np.exp(-d2 / 2) * 120
+def _inpaint(img: np.ndarray, hole: np.ndarray, start: np.ndarray, rounds: int = 400) -> np.ndarray:
+    """Fill the hole by spreading the colours around it inwards (no seam at its edge)."""
+    out = img.copy()
+    out[hole] = start[hole]
+    for _ in range(rounds):
+        avg = (
+            np.roll(out, 1, axis=0) + np.roll(out, -1, axis=0) + np.roll(out, 1, axis=1) + np.roll(out, -1, axis=1)
+        ) / 4
+        out[hole] = avg[hole]
     return out
+
+
+class Bubble:
+    """The Game Options bubble with its label taken out.
+
+    Every pixel the label did not touch is kept exactly as the game has it, the
+    glint included. The pixels the label covered are filled by spreading the
+    colours around them inwards, so the bubble's shading and the glint carry on
+    across the hole without a seam. The new label is set above the glint, as it
+    never has to lie over a letter.
+    """
+
+    def __init__(self, archive, state: str, path: str = OPTIONS):
+        self.src = Source(archive.get(path.format(state)), archive.get(path.format("normal")))
+        img = self.src.img
+        h, w, _ = img.shape
+        cx, cy, r = bubble_geometry(_rgba(archive.get(path.format("normal"))))
+        self.cx, self.cy, self.r = cx, cy, r
+        yy, xx = np.mgrid[:h, :w]
+        ring = np.clip(np.hypot(yy - cy, xx - cx).round().astype(int), 0, len(self.src.profile) - 1)
+        label = (self.src.ink * (self.src.owner > 0)) > 0.5
+        self.empty = _inpaint(img, label, self.src.profile[ring])
+
+    @staticmethod
+    def finish(labelled: np.ndarray) -> bytes:
+        buf = io.BytesIO()
+        Image.fromarray(labelled.clip(0, 255).round().astype(np.uint8)).save(buf, "PNG")
+        return buf.getvalue()
 
 
 def make(archive) -> tuple[bytes, bytes]:
     """Return (normal, highlighted) PNG bytes for the Online bubble."""
-    geometry = _rgba(archive.get(OPTIONS.format("normal")))
-    cx, cy, r = bubble_geometry(geometry)
     out = []
     for state in ("normal", "high"):
-        img = _rgba(archive.get(OPTIONS.format(state)))
-        profile = ring_profile(img, cx, cy, r)
-        base = empty_bubble(img, cx, cy, r, profile)
+        b = Bubble(archive, state)
         # One line, centred where the two-line labels are centred.
-        label = _compose(base, word(letters(archive, state), ONLINE), cx - 2, round(cy + 7))
-        im = Image.fromarray(label.clip(0, 255).astype(np.uint8))
-        im.alpha_composite(Image.fromarray(_glint(im.size, cx, cy, r).astype(np.uint8)))
-        buf = io.BytesIO()
-        im.save(buf, "PNG")
-        out.append(buf.getvalue())
+        labelled = _compose(b.empty, word(letters(archive, state), ONLINE), b.cx - 2, round(b.cy + 7))
+        out.append(b.finish(labelled))
     return out[0], out[1]
