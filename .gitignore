@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*.saf
+*.saf.orig
+*.saf.tmp
