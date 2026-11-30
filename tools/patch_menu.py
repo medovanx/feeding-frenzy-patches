@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bubble  # noqa: E402
 import saf  # noqa: E402
 
-LABEL = ["Online"]
 ACTION = "online"
 # Menu coordinates are the game's 640 x 480 screen; the bubble's centre goes here.
 POSITION = (125, 268)
@@ -53,7 +52,7 @@ def patch(folder: str) -> None:
         print(f"Backed up the original archive to {orig}")
 
     archive = saf.Archive.load(orig)
-    normal, high = bubble.make(archive, LABEL)
+    normal, high = bubble.make(archive)
     archive.put(NORMAL_PNG, normal)
     archive.put(HIGH_PNG, high)
 

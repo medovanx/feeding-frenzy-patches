@@ -1,177 +1,314 @@
-"""Draw a main-menu bubble button in the game's own style.
+"""Draw the Online bubble for the main menu from the game's own bubble art.
 
-Everything comes from the player's copy of the game: the empty bubble is lifted
-from the New Game bubble (its label painted out), and the label is set in the
-game's menu font (Fink Roman), narrowed and shaded like the original labels.
-Nothing from the game is stored in this repo.
+The labels on the menu bubbles were drawn by the game's artists in a typeface
+that ships nowhere else, so the Online label is assembled from letters cut out
+of the existing bubbles, in the player's copy of the game:
+
+    O        the O of "Options"            (Game Options bubble)
+    n        the h of "High", its tall stem cut down to letter height and
+             topped with the stem's own top serif
+    l        the stem of the h of "High"
+    i        the i of "Options"
+    e        the e of "Game"                (Game Options bubble)
+
+The empty bubble is the Game Options bubble with its label painted out, so the
+letters keep their size. The glint the game paints over the "ns" of Options is
+why the n and the e are not taken from there. Nothing from the game is stored
+in this repo.
 """
 
 from __future__ import annotations
 
 import io
-import re
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
-# Colours measured from mainNewNormal.png / mainNewHigh.png.
-FILL_NORMAL = ((150, 208, 205), (104, 150, 152))  # top, bottom of the letters
-FILL_HIGH = ((236, 240, 190), (180, 186, 150))
-SHADOW = (40, 46, 62)
+OPTIONS = "resources/menus/mainoptions{}.png"
+HIGH_SCORES = "resources/menus/mainhighscore{}.png"
+
+# Baselines of the source lines (bottom of the letters without descenders).
+BASE_GAME = 49  # "Game" in the Options bubble
+BASE_OPTIONS = 74  # "Options"
+BASE_HIGH = 48  # "High"
+
+GAP = 2  # pixels between letters, as in "Options"
 
 
 def _rgba(png: bytes) -> np.ndarray:
     return np.array(Image.open(io.BytesIO(png)).convert("RGBA")).astype(np.float32)
 
 
-def bubble_geometry(png: bytes) -> tuple[float, float, float]:
-    """Centre and radius of a bubble without glow (the normal state image)."""
-    a = _rgba(png)
-    ys, xs = np.nonzero(a[..., 3] > 8)
+def bubble_geometry(img: np.ndarray) -> tuple[float, float, float]:
+    """Centre and radius of a bubble without glow (a normal state image)."""
+    ys, xs = np.nonzero(img[..., 3] > 8)
     return (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2, (xs.max() - xs.min()) / 2
 
 
-def empty_bubble(png: bytes, cx: float, cy: float, radius: float) -> np.ndarray:
-    """The bubble with its label removed.
-
-    Inside the rim the bubble is a plain tint that only changes with distance
-    from the centre, so the inside is rebuilt from a smoothed ring profile
-    (the label covers too little of each ring to sway it). The rim and any
-    glow outside it stay exactly as drawn.
-    """
-    a = _rgba(png)
-    h, w, _ = a.shape
+def ring_profile(img: np.ndarray, cx: float, cy: float, radius: float) -> np.ndarray:
+    """The bubble's colour at each distance from the centre, with the label left out."""
+    h, w, _ = img.shape
     yy, xx = np.mgrid[:h, :w]
-    dist = np.hypot(yy - cy, xx - cx)
-    ring = dist.round().astype(int)
-
+    ring = np.hypot(yy - cy, xx - cx).round().astype(int)
     n = int(radius) + 1
     profile = np.zeros((n, 4), np.float32)
     for r in range(n):
-        px = a[ring == r]
+        px = img[ring == r]
+        if len(px) == 0:
+            continue
         calm = px[px[:, 3] <= np.percentile(px[:, 3], 35)]
         profile[r] = np.median(calm, axis=0)
-    # Near the centre the label covers most of each ring; the tint there is flat,
-    # so carry the value from just outside the label area inwards.
+    # Near the centre the label covers most of each ring; the tint there is flat.
     flat = int(radius * 0.8)
     profile[:flat] = profile[flat]
     kernel = np.exp(-0.5 * (np.arange(-4, 5) / 2.0) ** 2)
     kernel /= kernel.sum()
     padded = np.pad(profile, ((4, 4), (0, 0)), mode="edge")
-    profile = np.stack([np.convolve(padded[:, c], kernel, mode="valid") for c in range(4)], axis=1)
+    return np.stack([np.convolve(padded[:, c], kernel, mode="valid") for c in range(4)], axis=1)
 
+
+def empty_bubble(img: np.ndarray, cx: float, cy: float, radius: float, profile: np.ndarray) -> np.ndarray:
+    """The bubble with its label (and glint) removed; the rim and any glow stay as drawn."""
+    h, w, _ = img.shape
+    yy, xx = np.mgrid[:h, :w]
+    dist = np.hypot(yy - cy, xx - cx)
+    n = len(profile)
     d = np.clip(dist, 0, n - 1.001)
     lo = d.astype(int)
     frac = (d - lo)[..., None]
     rebuilt = profile[lo] * (1 - frac) + profile[np.minimum(lo + 1, n - 1)] * frac
-
-    # Full rebuild well inside the rim, fading back to the original over 3 px.
     weight = np.clip((radius - 6 - dist) / 3, 0, 1)[..., None]
-    return rebuilt * weight + a * (1 - weight)
+    return rebuilt * weight + img * (1 - weight)
 
 
-class Font:
-    """The game's bitmap font: glyph cells are packed per row, b + 2 pixels wide, rows 41 high."""
-
-    def __init__(self, xml: bytes, png: bytes):
-        text = xml.decode("latin-1")
-        self.height = int(re.search(r'height="(\d+)"', text).group(1))
-        self.sheet = _rgba(png)
-        self.glyphs: dict[str, tuple[int, int, int, np.ndarray]] = {}
-        for row, block in enumerate(re.split(r"<!-- row \d+ -->", text)[1:]):
-            x = 0
-            for ch, a, b, c in re.findall(r'char="(\d+)" a="(-?\d+)" b="(\d+)" c="(-?\d+)"', block):
-                a, b, c = int(a), int(b), int(c)
-                cell = self.sheet[row * 41 : row * 41 + 41, x : x + b + 2]
-                self.glyphs[chr(int(ch))] = (a, b, c, cell)
-                x += b + 2
-
-    def render(self, line: str) -> np.ndarray:
-        """White letters with the font's dark outline, as in the sheet."""
-        width = sum(self.glyphs[ch][0] + self.glyphs[ch][1] + self.glyphs[ch][2] for ch in line) + 4
-        img = np.zeros((41, width, 4), np.float32)
-        pen = 1
-        for ch in line:
-            a, b, c, cell = self.glyphs[ch]
-            x0 = pen + a - 1
-            dst = img[:, x0 : x0 + cell.shape[1]]
-            alpha = cell[..., 3:4] / 255
-            dst[..., :3] = dst[..., :3] * (1 - alpha) + cell[..., :3] * alpha
-            dst[..., 3:4] = np.maximum(dst[..., 3:4], cell[..., 3:4])
-            pen += a + b + c
-        return img
+def _ink(img: np.ndarray, profile: np.ndarray, cx: float, cy: float) -> np.ndarray:
+    """How much of each pixel is label (letters, their dark edge and shadow) rather than bubble."""
+    h, w, _ = img.shape
+    yy, xx = np.mgrid[:h, :w]
+    dist = np.hypot(yy - cy, xx - cx)
+    ring = np.clip(dist.round().astype(int), 0, len(profile) - 1)
+    ink = np.clip((img[..., 3] - profile[ring][..., 3] - 8) / 50, 0, 1)
+    # The rim's reflection is not part of any letter.
+    return ink * np.clip((len(profile) - 8 - dist) / 2, 0, 1)
 
 
-def _label(font: Font, lines: list[str], fill: tuple, box_w: int, box_h: int) -> Image.Image:
-    rendered = [font.render(t) for t in lines]
-    line_h = 41
-    w = max(r.shape[1] for r in rendered)
-    sheet = np.zeros((line_h * len(lines), w, 4), np.float32)
-    for i, r in enumerate(rendered):
-        x = (w - r.shape[1]) // 2
-        sheet[i * line_h : (i + 1) * line_h, x : x + r.shape[1]] = r
-    ys, xs = np.nonzero(sheet[..., 3] > 10)
-    sheet = sheet[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
-
-    # The original labels are a flat bright fill (a little darker at the bottom) with
-    # only a thin dark edge, so push the font sheet's grey interior up to full fill
-    # and keep its dark outline to the outermost pixel.
-    h = sheet.shape[0]
-    t = np.linspace(0, 1, h)[:, None, None] ** 1.5
-    top, bottom = np.array(fill[0], np.float32), np.array(fill[1], np.float32)
-    colour = top * (1 - t) + bottom * t
-    grey = sheet[..., :3].mean(axis=2, keepdims=True)
-    light = np.clip((grey - 40) / 90, 0, 1)
-    rgb = np.array(SHADOW, np.float32) * (1 - light) + colour * light
-    alpha = sheet[..., 3:4] * np.clip(0.55 + light, 0, 1)
-    img = Image.fromarray(np.concatenate([rgb, alpha], axis=2).clip(0, 255).astype(np.uint8))
-
-    # Tall and narrow like the original labels, fitted to the box.
-    scale_h = box_h / img.height
-    scale_w = min(scale_h * 0.70, box_w / img.width)
-    return img.resize((max(1, round(img.width * scale_w)), round(img.height * scale_h)), Image.LANCZOS)
+def _fill_components(img: np.ndarray) -> np.ndarray:
+    """Label each letter's bright fill (8-connected)."""
+    lum = img[..., :3].mean(axis=2)
+    fill = (img[..., 3] > 240) & (lum > 120)
+    h, w = fill.shape
+    labels = np.zeros((h, w), int)
+    k = 0
+    for y in range(h):
+        for x in range(w):
+            if fill[y, x] and not labels[y, x]:
+                k += 1
+                stack = [(y, x)]
+                labels[y, x] = k
+                while stack:
+                    py, px = stack.pop()
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            qy, qx = py + dy, px + dx
+                            if 0 <= qy < h and 0 <= qx < w and fill[qy, qx] and not labels[qy, qx]:
+                                labels[qy, qx] = k
+                                stack.append((qy, qx))
+    return labels
 
 
-def _shadow(label: Image.Image) -> Image.Image:
-    alpha = label.getchannel("A").filter(ImageFilter.GaussianBlur(1.2))
-    sh = Image.new("RGBA", label.size, SHADOW + (0,))
-    sh.putalpha(alpha.point(lambda v: v * 0.35))
-    return sh
+def _grow(labels: np.ndarray, steps: int) -> np.ndarray:
+    """Spread each label outwards so it owns its letter's dark edge and shadow."""
+    out = labels.copy()
+    for _ in range(steps):
+        grown = out.copy()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+            shifted = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+            take = (grown == 0) & (shifted > 0)
+            grown[take] = shifted[take]
+        out = grown
+    return out
 
 
-def _glint(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Image:
-    """The soft white highlight every bubble has on its lower right."""
+class Source:
+    """One bubble image, with its letters separated."""
+
+    def __init__(self, png: bytes, normal_png: bytes):
+        # The normal and highlighted images have the same layout, but in the
+        # highlighted one the glint joins neighbouring letters, so the letters are
+        # found in the normal image and the pixels taken from the one asked for.
+        normal = _rgba(normal_png)
+        self.img = _rgba(png)
+        cx, cy, r = bubble_geometry(normal)
+        self.profile = ring_profile(self.img, cx, cy, r)
+        self.ink = _ink(self.img, self.profile, cx, cy)
+        self.fill = _fill_components(normal)
+        self.owner = _grow(self.fill, 4)
+
+    def letter_at(self, x: int, y: int) -> int:
+        """The fill component nearest to (x, y)."""
+        ys, xs = np.nonzero(self.fill)
+        i = np.argmin((xs - x) ** 2 + (ys - y) ** 2)
+        return int(self.fill[ys[i], xs[i]])
+
+    def cut(self, ids: list[int]) -> tuple[np.ndarray, np.ndarray]:
+        """(pixels, weight) of the given letters, cropped to them."""
+        mask = np.isin(self.owner, ids)
+        # Keep the letter's edge and shadow, which reach at most 3 pixels below its fill.
+        fill_rows = np.nonzero(np.isin(self.fill, ids).any(axis=1))[0]
+        mask[fill_rows.max() + 4 :] = False
+        weight = self.ink * mask
+        ys, xs = np.nonzero(weight > 0.02)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        return self.img[y0:y1, x0:x1].copy(), weight[y0:y1, x0:x1].copy(), (x0, y0)
+
+
+class Glyph:
+    """A cut-out letter: pixels, how much of each is letter, where its fill and baseline are."""
+
+    def __init__(self, pixels, weight, origin, fill_x0, fill_x1, baseline):
+        self.pixels, self.weight = pixels, weight
+        self.ox, self.oy = origin
+        self.fill_x0, self.fill_x1 = fill_x0, fill_x1
+        self.baseline = baseline
+
+
+def _glyph(src: Source, ids: list[int], baseline: int) -> Glyph:
+    pixels, weight, origin = src.cut(ids)
+    xs = np.nonzero(np.isin(src.fill, ids))[1]
+    return Glyph(pixels, weight, origin, xs.min(), xs.max(), baseline)
+
+
+def _h_parts(src: Source, h_id: int) -> tuple[Glyph, Glyph]:
+    """Make an l and an n out of the h of "High"."""
+    pixels, weight, (ox, oy) = src.cut([h_id])
+    fill = src.fill[oy : oy + pixels.shape[0], ox : ox + pixels.shape[1]] == h_id
+    top = np.nonzero(fill.any(axis=1))[0][0]
+    stem_cols = np.nonzero(fill[top : top + 3].any(axis=0))[0]
+    stem_r = stem_cols.max()
+    arch = fill[:, stem_r + 2 :]
+    arch_top = np.nonzero(arch.any(axis=1))[0][0]
+    fx0, fx1 = np.nonzero(fill.any(axis=0))[0][[0, -1]]
+    height, width = weight.shape
+
+    # l: the left stem. Above the shoulder take everything left of the arch; from the
+    # shoulder down take only up to the stem's right edge, and give that edge the
+    # stem's own dark outline, copied from below the shoulder.
+    lw = weight.copy()
+    shoulder_end = arch_top + 7
+    lw[:, stem_r + 3 :] = 0
+    lw[arch_top - 1 : shoulder_end, stem_r + 1 :] = 0
+    bottom_serif = height - 6
+    lw[bottom_serif:, stem_r + 3 :] = 0
+    edge_row = shoulder_end + 2
+    lp = pixels.copy()
+    for col in (stem_r + 1, stem_r + 2):
+        lp[arch_top - 1 : shoulder_end, col] = pixels[edge_row, col]
+        lw[arch_top - 1 : shoulder_end, col] = weight[edge_row, col]
+    # Space the l by its stem, not by the top serif that reaches out to the left.
+    stem_l = np.nonzero(fill[top + 4 : arch_top + 8].any(axis=0))[0].min()
+    l_glyph = Glyph(lp, lw, (ox, oy), ox + stem_l, ox + stem_r, BASE_HIGH)
+
+    # n: drop the ascender and put the stem's top (serif and outline) back at letter height.
+    drop = arch_top - top
+    np_ = pixels.copy()
+    nw = weight.copy()
+    cap = slice(0, top + 3)
+    cols = slice(0, stem_r + 2)
+    np_[:, cols] = 0
+    nw[:, cols] = 0
+    np_[drop : top + 3 + drop, cols] = pixels[cap, cols]
+    nw[drop : top + 3 + drop, cols] = weight[cap, cols]
+    np_[top + 3 + drop :, cols] = pixels[top + 3 + drop :, cols]
+    nw[top + 3 + drop :, cols] = weight[top + 3 + drop :, cols]
+    n_glyph = Glyph(np_[drop:], nw[drop:], (ox, oy + drop), ox + fx0, ox + fx1, BASE_HIGH)
+    return l_glyph, n_glyph
+
+
+def letters(archive, state: str) -> dict[str, Glyph]:
+    """Every letter we can take from the Game Options and High Scores bubbles.
+
+    Keys are the letter, with the source word where one letter has two sources
+    ("i:High", "i:Options").
+    """
+    options = Source(archive.get(OPTIONS.format(state)), archive.get(OPTIONS.format("normal")))
+    high = Source(archive.get(HIGH_SCORES.format(state)), archive.get(HIGH_SCORES.format("normal")))
+
+    def one(src, x, y, base):
+        return _glyph(src, [src.letter_at(x, y)], base)
+
+    def with_dot(src, x, y, base, dot_box):
+        stem = src.letter_at(x, y)
+        y0, y1, x0, x1 = dot_box
+        dots = [k for k in np.unique(src.fill[y0:y1, x0:x1]) if k and k != stem]
+        return _glyph(src, [stem] + dots, base)
+
+    lib = {
+        "G": one(options, 31, 40, BASE_GAME),
+        "a": one(options, 41, 42, BASE_GAME),
+        "m": one(options, 55, 40, BASE_GAME),
+        "e": one(options, 68, 40, BASE_GAME),
+        "O": one(options, 22, 64, BASE_OPTIONS),
+        "p": one(options, 34, 66, BASE_OPTIONS),
+        "t": one(options, 43, 64, BASE_OPTIONS),
+        "i:Options": with_dot(options, 49, 66, BASE_OPTIONS, (50, 57, 46, 53)),
+        "o": one(options, 57, 66, BASE_OPTIONS),
+        "n:Options": one(options, 68, 66, BASE_OPTIONS),
+        "s": one(options, 77, 65, BASE_OPTIONS),
+        "i:High": with_dot(high, 46, 40, BASE_HIGH, (24, 30, 45, 50)),
+    }
+    lib["l"], lib["n"] = _h_parts(high, high.letter_at(64, 35))
+    return lib
+
+
+def word(lib: dict[str, Glyph], spelling: list[str]) -> list[Glyph]:
+    return [lib[k] for k in spelling]
+
+
+ONLINE = ["O", "n", "l", "i:Options", "n", "e"]
+
+
+def _compose(base: np.ndarray, glyphs: list[Glyph], centre_x: float, baseline: int) -> np.ndarray:
+    widths = [g.fill_x1 - g.fill_x0 + 1 for g in glyphs]
+    total = sum(widths) + GAP * (len(glyphs) - 1)
+    pen = round(centre_x - total / 2)
+    out = base.copy()
+    for g, w in zip(glyphs, widths):
+        dx = pen - g.fill_x0
+        dy = baseline - g.baseline
+        x0, y0 = g.ox + dx, g.oy + dy
+        h, wd = g.weight.shape
+        region = out[y0 : y0 + h, x0 : x0 + wd]
+        wgt = g.weight[..., None]
+        region[:] = g.pixels * wgt + region * (1 - wgt)
+        pen += w + GAP
+    return out
+
+
+def _glint(size: tuple[int, int], cx: float, cy: float, r: float) -> np.ndarray:
+    """The soft white glow every bubble has low on its right, over the label."""
     w, h = size
     yy, xx = np.mgrid[:h, :w]
-    gx, gy = cx + r * 0.50, cy + r * 0.40
-    d = np.hypot((xx - gx) / (r * 0.13), (yy - gy) / (r * 0.30))
-    a = np.clip(1 - d, 0, 1) ** 1.3 * 175
-    out = np.zeros((h, w, 4), np.uint8)
+    d2 = ((xx - (cx + r * 0.30)) / (r * 0.10)) ** 2 + ((yy - (cy + r * 0.50)) / (r * 0.13)) ** 2
+    out = np.zeros((h, w, 4), np.float32)
     out[..., :3] = 255
-    out[..., 3] = a.astype(np.uint8)
-    return Image.fromarray(out)
+    out[..., 3] = np.exp(-d2 / 2) * 120
+    return out
 
 
-def make(archive, lines: list[str]) -> tuple[bytes, bytes]:
-    """Return (normal, highlighted) PNG bytes for a bubble labelled with the given lines."""
-    font = Font(archive.get("resources/menus/menufont.xml"), archive.get("resources/menus/menufont.png"))
+def make(archive) -> tuple[bytes, bytes]:
+    """Return (normal, highlighted) PNG bytes for the Online bubble."""
+    geometry = _rgba(archive.get(OPTIONS.format("normal")))
+    cx, cy, r = bubble_geometry(geometry)
     out = []
-    cx, cy, r = bubble_geometry(archive.get("resources/menus/mainnewnormal.png"))
-    # A one-line label fills about 0.84 of the radius (Exit), two lines about 1.3 (New Game).
-    box_h = round(r * (0.84 if len(lines) == 1 else min(1.42, 0.65 * len(lines))))
-    for source, fill in (("mainnewnormal", FILL_NORMAL), ("mainnewhigh", FILL_HIGH)):
-        bubble = empty_bubble(archive.get(f"resources/menus/{source}.png"), cx, cy, r)
-        base = Image.fromarray(bubble.clip(0, 255).astype(np.uint8))
-
-        label = _label(font, lines, fill, box_w=round(r * 1.50), box_h=box_h)
-        # The originals sit a little up and to the left of the bubble's centre.
-        x = round(cx - r * 0.05 - label.width / 2)
-        y = round(cy - r * 0.07 - label.height / 2)
-        base.alpha_composite(_shadow(label), (x + 1, y + 2))
-        base.alpha_composite(label, (x, y))
-        base.alpha_composite(_glint(base.size, cx, cy, r))
-
+    for state in ("normal", "high"):
+        img = _rgba(archive.get(OPTIONS.format(state)))
+        profile = ring_profile(img, cx, cy, r)
+        base = empty_bubble(img, cx, cy, r, profile)
+        # One line, centred where the two-line labels are centred.
+        label = _compose(base, word(letters(archive, state), ONLINE), cx - 2, round(cy + 7))
+        im = Image.fromarray(label.clip(0, 255).astype(np.uint8))
+        im.alpha_composite(Image.fromarray(_glint(im.size, cx, cy, r).astype(np.uint8)))
         buf = io.BytesIO()
-        base.save(buf, "PNG")
+        im.save(buf, "PNG")
         out.append(buf.getvalue())
     return out[0], out[1]
