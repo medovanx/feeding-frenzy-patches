@@ -5,12 +5,15 @@
 //! order, and a fish is named the same everywhere by (spawner, slot). A pool fish is in
 //! play while its byte at +0x178 is set; the stage drops it when the byte is cleared.
 //!
-//! - The host sends, 20 times a second, every pooled fish in play: where it is and which
-//!   way it faces.
-//! - The other players' spawners spawn nothing (mode 4). Each frame their pools are made to
+//! - The host sends, 20 times a second, every pooled fish in play: where it is, its
+//!   velocity and which way it faces.
+//! - The other players' spawners spawn nothing: their spawn timer is kept far off. (Not
+//!   their mode 4: a mode-4 spawner with no fish counts as finished (0x41dfd0), and a
+//!   stage whose spawners are all finished is complete.) Each frame their pools are made to
 //!   match the host's: a fish the host has is brought into play (revived with +0x17c and
 //!   added to the stage, as the game's own spawn at 0x41e370 does) and put where the
-//!   host's is; a fish the host does not have is dropped.
+//!   host's is now, swimming at the host fish's velocity (so the game's own movement
+//!   carries it smoothly between updates); a fish the host does not have is dropped.
 //! - A fish eaten in a player's game is gone from the host's list too: the player's game
 //!   says so ("ate|spawner|slot"), the host drops it, and so does everyone else's sea.
 
@@ -23,14 +26,16 @@ const STAGE_SPAWNERS: usize = 0x2a0; // vector of the stage's spawners
 const STAGE_ADD_FISH: usize = 0x160; // virtual: add a fish to play (fish, layer)
 // Spawner fields.
 const SPAWNER_POOL: usize = 0x138; // vector of its fish
-const SPAWNER_MODE: usize = 0x168; // 4: spawns nothing
+const SPAWNER_TIMER: usize = 0x40; // seconds to its next spawn (its update, 0x41e8f0)
 const SPAWNER_LAYER: usize = 0xec; // the layer its fish swim in
-const SPAWNER_OFF: i32 = 4;
+const NEVER: f32 = 1.0e9;
 // Fish fields and virtuals.
 const FISH_ALIVE: usize = 0x178; // byte: in play
 const FISH_REVIVE: usize = 0x17c; // virtual: ready to be added to play
 const FISH_STARTED: usize = 0x180; // virtual: added to play
 const FISH_SET_POS: usize = 0x18; // virtual: setPosition(x, y)
+const FISH_VEL_X: usize = 0x11c; // velocity, pixels a second
+const FISH_VEL_Y: usize = 0x120;
 
 const SEND_EVERY_MS: u32 = 50;
 
@@ -61,7 +66,11 @@ struct Seen {
     x: f32,
     y: f32,
     sx: f32,
+    vx: f32,
+    vy: f32,
 }
+
+const ENTRY: usize = 3 + 5 * 4; // spawner, slot, then x, y, scaleX, vx, vy
 
 #[derive(Default)]
 pub struct Sea {
@@ -69,6 +78,7 @@ pub struct Sea {
     stage: String,
     // A player's side.
     target: HashMap<(u8, u16), Seen>,      // the host's sea, as last received
+    target_at: u32,                        // when it came
     shown: HashMap<(u8, u16), (f32, f32)>, // where each fish is drawn (eased towards the host's)
     eaten: HashMap<(u8, u16), u32>,        // eaten here: not brought back while the host catches up
     spawners_off: bool,
@@ -139,6 +149,8 @@ impl Sea {
                     field::<f32>(fish, game::POS_X),
                     field::<f32>(fish, game::POS_Y),
                     field::<f32>(fish, game::SCALE_X),
+                    field::<f32>(fish, FISH_VEL_X),
+                    field::<f32>(fish, FISH_VEL_Y),
                 ] {
                     entries.extend_from_slice(&v.to_le_bytes());
                 }
@@ -158,14 +170,17 @@ impl Sea {
     fn guest(&mut self, stage: Obj, now: u32, name: &str) {
         if let Some(body) = net::take_sea() {
             self.read(&body, name);
+            self.target_at = now;
         }
+        // Where the host's fish are now: as sent, moved on at their velocity since.
+        let ahead = (now.wrapping_sub(self.target_at).min(250) as f32) / 1000.0;
         let pools = pools(stage);
+        // Only the host's game spawns fish.
+        for (s, _) in &pools {
+            // SAFETY: the spawner's spawn timer.
+            unsafe { *((*s as *mut u8).add(SPAWNER_TIMER) as *mut f32) = NEVER };
+        }
         if !self.spawners_off {
-            // Only the host's game spawns fish.
-            for (s, _) in &pools {
-                // SAFETY: the spawner's mode field.
-                unsafe { *((*s as *mut u8).add(SPAWNER_MODE) as *mut i32) = SPAWNER_OFF };
-            }
             self.spawners_off = true;
             log!("sea: following the host's sea ({} spawners)", pools.len());
         }
@@ -193,19 +208,23 @@ impl Sea {
                             bring_in(stage, *spawner, fish);
                             brought += 1;
                         }
-                        // Ease towards the host's position (it comes 20 times a second).
-                        let pos = self.shown.entry(key).or_insert((seen.x, seen.y));
-                        if (pos.0 - seen.x).abs() > 200.0 || (pos.1 - seen.y).abs() > 200.0 {
-                            *pos = (seen.x, seen.y);
+                        // Ease towards where the host's fish is now.
+                        let (tx, ty) = (seen.x + seen.vx * ahead, seen.y + seen.vy * ahead);
+                        let pos = self.shown.entry(key).or_insert((tx, ty));
+                        if (pos.0 - tx).abs() > 200.0 || (pos.1 - ty).abs() > 200.0 {
+                            *pos = (tx, ty);
                         } else {
-                            pos.0 += (seen.x - pos.0) * 0.35;
-                            pos.1 += (seen.y - pos.1) * 0.35;
+                            pos.0 += (tx - pos.0) * 0.35;
+                            pos.1 += (ty - pos.1) * 0.35;
                         }
-                        // SAFETY: the fish's own setPosition, and its facing (the sign of its scale).
+                        // SAFETY: the fish's own setPosition and velocity, and its facing (the
+                        // sign of its scale).
                         unsafe {
                             std::mem::transmute::<usize, SetPos>(game::virtual_fn(fish, FISH_SET_POS))(
                                 fish, pos.0, pos.1,
                             );
+                            *((fish as *mut u8).add(FISH_VEL_X) as *mut f32) = seen.vx;
+                            *((fish as *mut u8).add(FISH_VEL_Y) as *mut f32) = seen.vy;
                             let sx = (fish as *mut u8).add(game::SCALE_X) as *mut f32;
                             if (*sx < 0.0) != (seen.sx < 0.0) {
                                 *sx = -*sx;
@@ -237,12 +256,12 @@ impl Sea {
         self.target.clear();
         let mut p = 6;
         for _ in 0..n {
-            if p + 15 > body.len() {
+            if p + ENTRY > body.len() {
                 break;
             }
             let key = (body[p], u16::from_le_bytes([body[p + 1], body[p + 2]]));
-            self.target.insert(key, Seen { x: f(p + 3), y: f(p + 7), sx: f(p + 11) });
-            p += 15;
+            self.target.insert(key, Seen { x: f(p + 3), y: f(p + 7), sx: f(p + 11), vx: f(p + 15), vy: f(p + 19) });
+            p += ENTRY;
         }
     }
 }

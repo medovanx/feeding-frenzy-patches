@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1
+- Fixed: in a shared sea, a player's stage could end early ("Stage complete!") with nothing left to eat. Their spawners were switched off in a way the game also reads as "finished"; now only their spawn timers are held off.
+- The fish in the other players' seas swim smoothly: they move at the host's fish's speed between updates instead of twitching.
+- Rooms of 0.9 and older no longer show up for 0.10 games (and the other way round): their seas could not be shared.
+
 ## 0.10.0
 - Shared sea, first version: in a room the host's game runs the fish and every other player's sea shows the same fish in the same places (their own spawners are switched off). A fish eaten in any game is gone from every sea.
 - Players eat each other: a fish at least 20% bigger than another player's eats it when its mouth reaches it. The eaten player's game runs the game's own death (a life lost and a respawn; no bite while invincible or shielded), and the eater gets 100 points once that happens. A player can be bitten again after 3 seconds.

@@ -1,6 +1,6 @@
 //! Online rooms for up to five players: one hosts a room, the others find it and join.
 //!
-//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN4?", sent to
+//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN5?", sent to
 //! every network's broadcast address, to this PC and to the address in ffmod.ini); every
 //! open room answers with its name, port, player count and whether it is racing.
 //!
@@ -25,10 +25,10 @@ pub const SPECIES: i32 = 8; // fish species: 0 is the stage's own fish, 1-7 a pl
 
 const UDP_PORT: u16 = 47321;
 const TCP_PORT: u16 = 47322;
-// Version 4 adds fish species (3 added colours); older games do not see these rooms (and
-// the other way round).
-const QUERY: &[u8] = b"FFLAN4?";
-const MAGIC: &str = "FFLAN4";
+// Version 5 shares the sea (4 added fish species, 3 colours); older games do not see these
+// rooms (and the other way round).
+const QUERY: &[u8] = b"FFLAN5?";
+const MAGIC: &str = "FFLAN5";
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
