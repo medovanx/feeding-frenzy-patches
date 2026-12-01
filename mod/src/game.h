@@ -48,6 +48,13 @@ constexpr uintptr_t kActionSlot = 0x4a663c;      // vtable slot: App::onAction(s
 constexpr uintptr_t kPresentSlot = 0x4ab978;     // vtable slot: DDrawDisplay::present()
 constexpr uintptr_t kStageActionSlot = 0x4a5bc4; // vtable slot: StageScreen::onAction(std::string)
 constexpr uint32_t kScreenSize = 0x154;          // size of a plain XML screen object
+// The player fish (PlayerFish, vtable 0x4a2910, made by 0x417530 from its config):
+constexpr uintptr_t kPlayerAnimPathSlot = 0x4a2910 + 0xe8;   // setAnimPath(std::string) 0x414af0: loads its art
+constexpr int kSetFilterSlot = 0x1f0;            // setColorFilter(filter*) 0x4070a0, called before setAnimPath
+// The colour filter an hsvOffset makes: 0x28 bytes, constructed with 0x448960(obj, 1);
+// its first virtual function recolours one pixel: (x?, y?, r, g, b, a, &r, &g, &b, &a).
+constexpr uint32_t kFilterSize = 0x28;
+constexpr uintptr_t kFilterCtor = 0x448960;
 
 // App fields.
 constexpr int kAppState = 0x54;   // 4 = playing a stage

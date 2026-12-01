@@ -6,7 +6,8 @@
 //
 // In a room the host is the hub: each player talks to the host over TCP 47322 with short
 // messages, [u16 length][u8 type][payload], and the host passes on what the others need
-// (the room's player list, each fish's position and score, the race's start).
+// (the room's player list with everyone's name and fish colour, each fish's position and
+// score, the race's start).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -15,6 +16,7 @@
 namespace net {
 
 constexpr int kMaxPlayers = 5;
+constexpr int kColors = 9;   // fish colours: 0 is the fish as drawn, 1-8 tints
 
 enum class Role { None, Host, Guest, Browsing };
 
@@ -40,18 +42,20 @@ struct Player {
     int id = 0;            // 0 is the host
     std::string name;
     bool ready = false;
+    int color = 0;
 };
 
 struct RemoteFish {
     int id;
     std::string name;
+    int color;
     FishState state;
     uint32_t ageMs;        // since the last update
 };
 
-void HostStart(const std::string& myName);
+void HostStart(const std::string& myName, int myColor);
 void SetRacing(bool racing);    // host: rooms list shows the room as racing
-void BrowseStart(const std::string& myName, const std::string& extraAddress);
+void BrowseStart(const std::string& myName, int myColor, const std::string& extraAddress);
 std::vector<Room> Rooms();      // rooms answering right now, in the order they were found
 void JoinRoom(const Room& room);
 void SetReady();

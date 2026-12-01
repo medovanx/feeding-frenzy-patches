@@ -30,6 +30,12 @@ const std::vector<Frame>* Swim(const std::string& animPath);
 // Any of a species' animations: "swim", "turn", "eat", "idle".
 const std::vector<Frame>* Anim(const std::string& animPath, const std::string& set);
 
+// Recolour one pixel (straight alpha) towards tint, keeping its light and shade: the
+// fish's markings and eye stay, its colours become shades of the tint.
+void Colorize(uint8_t& r, uint8_t& g, uint8_t& b, COLORREF tint);
+// A frame recoloured with Colorize (made on first use, then kept).
+const Frame& Tinted(const Frame& f, COLORREF tint);
+
 // One of the game's bitmap fonts (an XML glyph table and a PNG of white letters).
 struct Font {
     HBITMAP bmp = nullptr;   // premultiplied BGRA

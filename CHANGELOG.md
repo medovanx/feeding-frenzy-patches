@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+- Name and fish colour: the Online screen has a name box (click it, type, Enter) and nine colours (the first keeps the fish as drawn). Both are kept in `ffmod.ini`.
+- Your fish is your colour in your own game (the game's own colour filter, given our tint) and in everyone else's, and names are written in their player's colour in the room, over the fish and in the standings.
+- The online protocol carries each player's colour; rooms from older versions no longer show up (and the other way round), so everyone needs this version.
+- `tools/test_name.py` checks typing the name and picking a colour; `tools/test_online.py` checks every fish is drawn in its player's colour.
+
 ## 0.5.0
 - Saved races: each player's game saves the stage, score and lives as each online stage begins (`ffmod.ini`, `[race]`). The host's room then offers Saved Race next to New Game and Time Attack, and everyone starts the host's saved stage with their own saved score and lives. Players see their own saved race in the room.
 - A Continue that arrives while a player's stage is still loading is followed once that stage's start screen is up (slow PCs no longer miss the start).

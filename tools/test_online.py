@@ -9,7 +9,7 @@ rooms and join it), and checks, from their logs and screenshots of their windows
   - every player finds the room in the rooms list and joins it, and clicks Ok
   - the host sees all five players ready; a sixth player is told the room is full
   - the host starts the race and every game follows, into the stage too
-  - each game draws the other four fish and shows all five scores
+  - each game draws the other four fish, each in its player's colour, and shows all five scores
   - everyone sees the host's fish move when the host swims around (the mouse is moved)
   - everyone notices when a player leaves, and when the host closes the room
   - the host's game closes cleanly
@@ -69,8 +69,10 @@ def make_copy(src: str, dst: str, x: int, y: int) -> None:
             os.remove(os.path.join(dst, name))
 
 
-def start(folder: str, role: str, name: str, players: int = 2, how: str = "onlineGoNew") -> subprocess.Popen:
+def start(folder: str, role: str, name: str, players: int = 2, how: str = "onlineGoNew", color: int | None = None) -> subprocess.Popen:
     env = dict(os.environ, FFMOD_AUTO=role, FFMOD_NAME=name, FFMOD_PLAYERS=str(players), FFMOD_START=how)
+    if color is not None:
+        env["FFMOD_COLOR"] = str(color)
     if role == "join":
         env["FFMOD_HOST"] = ""  # find the host on the network, as a player would
     return subprocess.Popen([os.path.join(folder, "FeedingFrenzy.exe")], cwd=folder, env=env)
@@ -156,6 +158,8 @@ def close_leftovers(base: str) -> None:
 
 
 PLAYERS = ["Host", "Ann", "Ben", "Cat", "Dan"]   # a full room; "Eve" then finds it full
+COLORS = {"Host": 6, "Ann": 1, "Ben": 0, "Cat": 4, "Dan": 8}   # fish colours (Ben keeps the fish as drawn)
+COLOR_NAMES = ["As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"]
 
 
 def main(folder: str) -> int:
@@ -168,10 +172,10 @@ def main(folder: str) -> int:
     logs = {n: (lambda d=dirs[n]: read_log(d)) for n in names}
     guests = PLAYERS[1:]
 
-    procs = {"Host": start(dirs["Host"], "host", "Host", players=len(PLAYERS))}
+    procs = {"Host": start(dirs["Host"], "host", "Host", players=len(PLAYERS), color=COLORS["Host"])}
     time.sleep(3)
     for n in guests:
-        procs[n] = start(dirs[n], "join", n)
+        procs[n] = start(dirs[n], "join", n, color=COLORS[n])
         time.sleep(1)
     results = []
 
@@ -217,6 +221,14 @@ def main(folder: str) -> int:
               every(lambda l: "scores: mine" in l and "(5 players)" in l, PLAYERS, 30))
         check("each game draws the other four players' fish",
               every(lambda l: sum(1 for x in l.splitlines() if "drawing " in x and "'s fish" in x) >= 4, PLAYERS, 30))
+
+        def drawn_colour(log: str, other: str) -> str:
+            line = next((x for x in log.splitlines() if f"drawing {other}'s fish" in x), "")
+            return line.rsplit("colour ", 1)[-1].rstrip(")") if "colour " in line else ""
+
+        check("every game draws each fish in its player's colour, and tints its own",
+              all(drawn_colour(logs[n](), o) == str(COLORS[o]) for n in PLAYERS for o in PLAYERS if o != n)
+              and all(("your fish: " + COLOR_NAMES[COLORS[n]] in logs[n]()) == (COLORS[n] > 0) for n in PLAYERS))
 
         # Swim the host's fish around with the mouse; the others must see it move.
         import math

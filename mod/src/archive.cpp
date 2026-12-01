@@ -339,4 +339,57 @@ const std::vector<Frame>* Anim(const std::string& animPath, const std::string& s
 
 const std::vector<Frame>* Swim(const std::string& animPath) { return Anim(animPath, "swim"); }
 
+void Colorize(uint8_t& r, uint8_t& g, uint8_t& b, COLORREF tint) {
+    // Like a paint program's Colorize: the pixel's brightness picks a shade of the tint
+    // (dark -> black, middle -> the tint, bright -> white); a little of the original stays.
+    float l = (0.299f * r + 0.587f * g + 0.114f * b) / 255.f;
+    const float keep = 0.2f;
+    auto ch = [&](uint8_t& c, float t) {
+        float v = l < 0.5f ? t * 2 * l : t + (1 - t) * (2 * l - 1);
+        float out = (1 - keep) * v * 255.f + keep * c;
+        c = (uint8_t)(out < 0 ? 0 : out > 255 ? 255 : out + 0.5f);
+    };
+    ch(r, GetRValue(tint) / 255.f);
+    ch(g, GetGValue(tint) / 255.f);
+    ch(b, GetBValue(tint) / 255.f);
+}
+
+namespace {
+std::map<std::pair<HBITMAP, COLORREF>, Frame> g_tinted;
+
+HBITMAP TintDib(HBITMAP src, int w, int h, COLORREF tint) {
+    DIBSECTION ds{};
+    if (!GetObject(src, sizeof ds, &ds) || !ds.dsBm.bmBits) return src;
+    void* bits = nullptr;
+    HBITMAP out = MakeDib(w, h, &bits);
+    if (!out) return src;
+    const auto* s = (const uint32_t*)ds.dsBm.bmBits;
+    auto* d = (uint32_t*)bits;
+    for (int i = 0; i < w * h; i++) {
+        uint32_t c = s[i], a = c >> 24;
+        if (!a) {
+            d[i] = 0;
+            continue;
+        }
+        // Premultiplied: undo it, recolour, premultiply again.
+        uint8_t r = (uint8_t)std::min<uint32_t>(255, ((c >> 16) & 0xff) * 255 / a);
+        uint8_t g = (uint8_t)std::min<uint32_t>(255, ((c >> 8) & 0xff) * 255 / a);
+        uint8_t b = (uint8_t)std::min<uint32_t>(255, (c & 0xff) * 255 / a);
+        Colorize(r, g, b, tint);
+        d[i] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+    }
+    return out;
+}
+}  // namespace
+
+const Frame& Tinted(const Frame& f, COLORREF tint) {
+    auto key = std::make_pair(f.bmp, tint);
+    auto it = g_tinted.find(key);
+    if (it != g_tinted.end()) return it->second;
+    Frame t = f;
+    t.bmp = TintDib(f.bmp, f.w, f.h, tint);
+    t.mirrored = TintDib(f.mirrored, f.w, f.h, tint);
+    return g_tinted[key] = t;
+}
+
 }  // namespace sprites

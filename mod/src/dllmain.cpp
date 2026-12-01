@@ -1,7 +1,9 @@
 // ffmod.dll: online play for Feeding Frenzy.
 //
 // FeedingFrenzy.exe (patched by tools/patch.py) loads this DLL before it starts. The DLL
-// hooks three virtual functions by replacing their vtable slots:
+// hooks four virtual functions by replacing their vtable slots (and wraps the window's
+// procedure to catch the keys while a name is typed):
+//   PlayerFish::setAnimPath     - in a room, your fish's art is loaded in your fish colour
 //   App::onAction(std::string)  - menu buttons; adds the "online*" actions (rooms, lobby)
 //                                 and starts everyone in a room together
 //   StageScreen::onAction       - Continue on a stage start screen starts everyone waiting there
@@ -64,12 +66,102 @@ void Toast(const std::string& s, DWORD ms = 3000) {
 
 void RunAction(const std::string& action);
 
+// ---- name and fish colour -----------------------------------------------------------
+
+// Fish colours, as on the Online screen (tools/online.py COLORS): 0 is the fish as the
+// game draws it, the others tint it. Saved in ffmod.ini, [online] color=.
+const COLORREF kColors[net::kColors] = {0,
+                                        RGB(235, 64, 52), RGB(255, 150, 40), RGB(250, 222, 60), RGB(90, 210, 80),
+                                        RGB(40, 205, 200), RGB(60, 125, 255), RGB(165, 95, 240), RGB(255, 110, 190)};
+const char* const kColorNames[net::kColors] = {"As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"};
+int g_color = 0;
+std::string g_ini;   // ffmod.ini, ANSI path
+
+constexpr COLORREF kGold = RGB(255, 236, 140), kWhite = RGB(255, 255, 255), kGreen = RGB(190, 255, 190);
+
+// A player's name is written in their fish colour (lightened to stay readable).
+COLORREF NameColor(int color) {
+    if (color <= 0 || color >= net::kColors) return kGold;
+    COLORREF c = kColors[color];
+    auto up = [](int v) { return (BYTE)(v + (255 - v) * 45 / 100); };
+    return RGB(up(GetRValue(c)), up(GetGValue(c)), up(GetBValue(c)));
+}
+
+// Typing a name: a click on the name box starts it; Enter, or any button, keeps it; Esc
+// drops it. The game's window procedure is wrapped to catch the keys meanwhile.
+bool g_editing = false;
+std::string g_draft;
+WNDPROC g_origWndProc = nullptr;
+constexpr size_t kNameMax = 16;
+
+void FinishEditing(bool keep) {
+    if (!g_editing) return;
+    g_editing = false;
+    std::string n = g_draft;
+    while (!n.empty() && n.back() == ' ') n.pop_back();
+    while (!n.empty() && n.front() == ' ') n.erase(0, 1);
+    if (keep && !n.empty() && n != g_name) {
+        g_name = n;
+        WritePrivateProfileStringA("online", "name", n.c_str(), g_ini.c_str());
+        LOG("name: %s", n.c_str());
+    }
+}
+
+void TypeChar(unsigned c) {
+    if (c == 8) {
+        if (!g_draft.empty()) g_draft.pop_back();
+    } else if (c == 13) {
+        FinishEditing(true);
+    } else if (c == 27) {
+        FinishEditing(false);
+    } else if (c >= 32 && c < 127 && c != '|' && g_draft.size() < kNameMax && !(c == ' ' && g_draft.empty())) {
+        g_draft += (char)c;
+    }
+}
+
+LRESULT CALLBACK KeyProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (g_editing) {
+        if (m == WM_CHAR) {
+            TypeChar((unsigned)wp);
+            return 0;
+        }
+        if (m == WM_KEYDOWN || m == WM_KEYUP) return 0;   // the game does not see keys meant for the name
+    }
+    return CallWindowProc(g_origWndProc, w, m, wp, lp);
+}
+
+void WrapWindow() {
+    if (g_origWndProc) return;
+    HWND found = nullptr;
+    EnumThreadWindows(
+        GetCurrentThreadId(),
+        [](HWND w, LPARAM p) -> BOOL {
+            if (!GetParent(w) && IsWindowVisible(w)) {
+                *(HWND*)p = w;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        (LPARAM)&found);
+    if (!found) return;
+    bool wide = IsWindowUnicode(found) != 0;
+    g_origWndProc = (WNDPROC)(wide ? SetWindowLongPtrW(found, GWLP_WNDPROC, (LONG_PTR)&KeyProc)
+                                   : SetWindowLongPtrA(found, GWLP_WNDPROC, (LONG_PTR)&KeyProc));
+    LOG("keyboard: window wrapped");
+}
+
+void SetColor(int c) {
+    if (c < 0 || c >= net::kColors) return;
+    g_color = c;
+    WritePrivateProfileStringA("online", "color", std::to_string(c).c_str(), g_ini.c_str());
+    LOG("color: %d (%s)", c, kColorNames[c]);
+}
+
 // ---- saved race -------------------------------------------------------------------
 
 // Each player's game keeps where they got to in their last online race (ffmod.ini,
 // [race]): the stage and the score keeper as that stage began. The host's Saved Race
 // starts everyone at the host's saved stage, each with their own saved score and lives.
-std::string g_ini;   // ffmod.ini, ANSI path
 
 struct SavedRace {
     bool ok = false;
@@ -122,6 +214,7 @@ constexpr int kPopX = 199, kPopY = 50, kPopW = 457;
 constexpr int kRowX = 38, kRowY = 78, kRowW = 380, kRowStep = 44, kRows = 5;
 
 void HideScreen() {
+    FinishEditing(true);
     if (g_shown != kNoScreen && g_screens[g_shown]) game::HideScreen(game::App(), g_screens[g_shown], 0.1f);
     g_shown = kNoScreen;
 }
@@ -150,17 +243,31 @@ void ShowOnlineHome() {
 
 // Returns true when the action was handled here and must not reach the game.
 bool OnAction(const std::string& a) {
+    if (a == "onlineName") {
+        if (g_editing) {
+            FinishEditing(true);
+        } else {
+            g_editing = true;
+            g_draft = g_name;
+        }
+        return true;
+    }
+    FinishEditing(true);   // any other button keeps the name being typed
+    if (a.rfind("onlineColor", 0) == 0) {
+        SetColor(atoi(a.c_str() + 11));
+        return true;
+    }
     if (a == "online") {
         ShowOnlineHome();
         return true;
     }
     if (a == "onlineHost") {
-        net::HostStart(g_name);
+        net::HostStart(g_name, g_color);
         ShowOnlineHome();
         return true;
     }
     if (a == "onlineJoin") {
-        net::BrowseStart(g_name, g_hostAddress);
+        net::BrowseStart(g_name, g_color, g_hostAddress);
         g_roomsShown.clear();
         ShowScreen(kRooms);
         return true;
@@ -326,8 +433,6 @@ std::string FormatScore(int v) {
 // Text in one of the game's own fonts. align: 0 left, 1 centre, 2 right.
 constexpr const char* kInfoFont = "resources/menus/infoText14.xml";
 constexpr const char* kHudFont = "resources/hud/textFont.xml";
-constexpr COLORREF kGold = RGB(255, 236, 140), kWhite = RGB(255, 255, 255), kGreen = RGB(190, 255, 190);
-
 void DrawGameText(HDC dc, const char* font, int x, int y, const std::string& s, COLORREF tint, int align, BYTE alpha = 255) {
     const sprites::Font* f = sprites::LoadFont(font);
     if (!f) return;
@@ -380,8 +485,8 @@ void DrawGhost(HDC dc, const net::RemoteFish& rf) {
         started = g.turnAt;
     }
     size_t idx = started ? ((now - started) / 33) % set->size() : ((now + rf.id * 170) / 33) % set->size();
-    const auto& fr = (*set)[idx];
-    float s = fabsf(r.sy) > 0.01f ? fabsf(r.sy) : 0.4f;
+    const sprites::Frame& fr = rf.color > 0 && rf.color < net::kColors ? sprites::Tinted((*set)[idx], kColors[rf.color]) : (*set)[idx];
+    float s =fabsf(r.sy) > 0.01f ? fabsf(r.sy) : 0.4f;
     int w = (int)(fr.w * s), h = (int)(fr.h * s);
     // Ease towards the last position received (updates come 20 times a second).
     if (!g.placed || fabsf(r.x - g.dx) > 150 || fabsf(r.y - g.dy) > 150) {
@@ -399,9 +504,9 @@ void DrawGhost(HDC dc, const net::RemoteFish& rf) {
     AlphaBlend(dc, cx - w / 2, cy - h / 2, w, h, mem, 0, 0, fr.w, fr.h, bf);
     SelectObject(mem, old);
     DeleteDC(mem);
-    DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, rf.name, kGold, 1);
+    DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, rf.name, NameColor(rf.color), 1);
     if (!g.logged) {
-        LOG("drawing %s's fish (%s at %.0f,%.0f)", rf.name.c_str(), r.stage, r.x, r.y);
+        LOG("drawing %s's fish (%s at %.0f,%.0f, colour %d)", rf.name.c_str(), r.stage, r.x, r.y, rf.color);
         g.logged = true;
     }
     if (now - g.lastLog > 2000) {
@@ -421,20 +526,21 @@ void DrawStandings(HDC dc, const std::vector<net::RemoteFish>& others) {
         std::string name, stage;
         int score;
         bool me;
+        int color;
     };
     std::vector<Line> lines;
     std::string here = CurrentStageName();
-    lines.push_back({g_name, "", game::Score(), true});
+    lines.push_back({g_name, "", game::Score(), true, g_color});
     for (auto& o : others)
         if (o.ageMs < 5000)
-            lines.push_back({o.name, o.state.stage[0] && here != o.state.stage ? ShortStage(o.state.stage) : "", o.state.score, false});
+            lines.push_back({o.name, o.state.stage[0] && here != o.state.stage ? ShortStage(o.state.stage) : "", o.state.score, false, o.color});
     if (lines.size() < 2) return;
     std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.score > b.score; });
     int y = 80;
     for (size_t i = 0; i < lines.size(); i++, y += 22) {
         const Line& l = lines[i];
         std::string text = std::to_string(i + 1) + ". " + l.name + (l.stage.empty() ? "" : " (" + l.stage + ")") + ": " + FormatScore(l.score);
-        DrawGameText(dc, kHudFont, 842, y, text, l.me ? kWhite : kGold, 2);
+        DrawGameText(dc, kHudFont, 842, y, text, l.me && !l.color ? kWhite : NameColor(l.color), 2);
     }
 }
 
@@ -480,7 +586,7 @@ void DrawLobby(HDC dc) {
             continue;
         }
         const net::Player& p = roster[i];
-        DrawGameText(dc, kHudFont, x, y, p.name + (p.id == me ? " (you)" : ""), p.id == me ? kWhite : kGold, 0);
+        DrawGameText(dc, kHudFont, x, y, p.name + (p.id == me ? " (you)" : ""), p.id == me && !p.color ? kWhite : NameColor(p.color), 0);
         const char* tag = p.id == 0 ? "Host" : p.ready ? "Ready" : "Not ready";
         DrawGameText(dc, kInfoFont, kPopX + kPopW - 70, y + 3, tag, p.id == 0 ? kGold : p.ready ? kGreen : RGB(200, 200, 200), 2);
     }
@@ -503,6 +609,40 @@ void DrawLobby(HDC dc) {
     }
 }
 
+// The Online screen's name box (with a caret while typing) and the chosen fish colour.
+// Positions as in tools/online.py (NAME_*, SWATCH*).
+constexpr int kNameX = 128, kNameY = 216, kNameW = 270, kNameH = 36;
+constexpr int kSwatch = 34, kSwatchStep = 40, kSwatchY = 262, kSwatchX = 51;
+
+void DrawNameAndColor(HDC dc) {
+    const sprites::Font* f = sprites::LoadFont(kHudFont);
+    int x = kPopX + kNameX + 14, y = kPopY + kNameY + (kNameH - (f ? f->height : 16)) / 2;
+    std::string shown = g_editing ? g_draft : g_name;
+    DrawGameText(dc, kHudFont, x, y, shown, NameColor(g_color), 0);
+    if (g_editing) {
+        if ((GetTickCount() / 500) % 2 == 0) {
+            int cx = x + (f ? sprites::TextWidth(f, shown) : 0) + 2;
+            RECT caret{cx, kPopY + kNameY + 8, cx + 2, kPopY + kNameY + kNameH - 8};
+            FillRect(dc, &caret, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        }
+    } else {
+        const sprites::Font* info = sprites::LoadFont(kInfoFont);
+        int hintLeft = kPopX + kNameX + kNameW - 12 - (info ? sprites::TextWidth(info, "click to change") : 0);
+        if (f && x + sprites::TextWidth(f, shown) < hintLeft - 12)
+            DrawGameText(dc, kInfoFont, kPopX + kNameX + kNameW - 12, kPopY + kNameY + 11, "click to change", kWhite, 2, 110);
+    }
+    // A white ring around the chosen colour, and its name underneath.
+    int sx = kPopX + kSwatchX + g_color * kSwatchStep, sy = kPopY + kSwatchY;
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+    HGDIOBJ oldPen = SelectObject(dc, pen), oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, sx - 3, sy - 3, sx + kSwatch + 3, sy + kSwatch + 3);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+    std::string label = std::string("Fish colour: ") + kColorNames[g_color];
+    DrawGameText(dc, kInfoFont, kPopX + kPopW / 2, kPopY + kSwatchY + kSwatch + 6, label, NameColor(g_color), 1);
+}
+
 void DrawOverlay(void* display) {
     void* surf = game::Field<void*>(display, game::kBackSurface);
     if (!surf) return;
@@ -515,7 +655,8 @@ void DrawOverlay(void* display) {
     switch (g_shown) {
     case kOnline: {
         std::string st = net::Status();
-        if (st != "Not connected") DrawGameText(dc, kInfoFont, 427, 266, st, kWhite, 1);
+        if (st != "Not connected") DrawGameText(dc, kInfoFont, 427, 458, st, RGB(255, 225, 170), 1);
+        DrawNameAndColor(dc);
         break;
     }
     case kRooms: DrawRooms(dc); break;
@@ -665,6 +806,33 @@ void AutoPilot() {
     DWORD t = GetTickCount() - g_firstFrame;
     static int step = 0;
     static DWORD at = 0;
+    if (g_auto == "name") {
+        // FFMOD_AUTO=name: open Online, click the name box, type FFMOD_TYPE (as key presses
+        // to the game's window), press Enter, pick colour FFMOD_PICK (tools/test_name.py).
+        static std::string typing;
+        HWND w = FindWindowA(nullptr, "Feeding Frenzy");
+        if (step == 0 && t > 4000) {
+            RunAction("online");
+            step = 1;
+        } else if (step == 1 && t > 5000) {
+            RunAction("onlineName");
+            char v[64] = "";
+            GetEnvironmentVariableA("FFMOD_TYPE", v, sizeof v);
+            typing = std::string(32, '\b') + v + "\r";   // clear the old name first
+            step = 2;
+        } else if (step == 2 && t > 6000) {
+            for (char c : typing) PostMessageA(w, WM_CHAR, (WPARAM)(unsigned char)c, 0);
+            at = GetTickCount();
+            step = 3;
+        } else if (step == 3 && GetTickCount() - at > 1000) {
+            char v[16] = "0";
+            GetEnvironmentVariableA("FFMOD_PICK", v, sizeof v);
+            RunAction(std::string("onlineColor") + v);
+            LOG("auto: name and colour set");
+            step = 4;
+        }
+        return;
+    }
     if (step == 0 && t > 4000) {
         RunAction("online");
         step = 1;
@@ -702,6 +870,7 @@ void AutoPilot() {
 
 void __fastcall PresentHook(void* display, void* /*edx*/) {
     if (!g_firstFrame) g_firstFrame = GetTickCount();
+    WrapWindow();
     std::string a;
     while (net::PopAction(a)) {
         g_runningRemote = true;
@@ -715,6 +884,42 @@ void __fastcall PresentHook(void* display, void* /*edx*/) {
     WatchRoom();
     DrawOverlay(display);
     g_origPresent(display);
+}
+
+// ---- your own fish's colour -----------------------------------------------------------
+
+// The game can recolour a player fish itself: an hsvOffset in its config makes a colour
+// filter (0x448960) that the fish is given (virtual +0x1f0) before it loads its art
+// (+0xe8, the animPath), and the filter's first virtual function recolours each pixel as
+// the art loads. In an online room the player's fish is given such a filter with our own
+// pixel function, which tints it the way the other players' games tint its ghost.
+using SetAnimPathFn = void(__thiscall*)(void* fish, game::Str path);
+using SetFilterFn = void(__thiscall*)(void* fish, void* filter);
+using FilterCtorFn = void*(__thiscall*)(void* self, int mostDerived);
+SetAnimPathFn g_origSetAnimPath = nullptr;
+
+void __fastcall TintPixel(void* /*self*/, void* /*edx*/, int /*x*/, int /*y*/, uint32_t r, uint32_t g, uint32_t b, uint32_t a,
+                          uint8_t* outR, uint8_t* outG, uint8_t* outB, uint8_t* outA) {
+    uint8_t cr = (uint8_t)r, cg = (uint8_t)g, cb = (uint8_t)b;
+    if (g_color > 0 && g_color < net::kColors) sprites::Colorize(cr, cg, cb, kColors[g_color]);
+    *outR = cr;
+    *outG = cg;
+    *outB = cb;
+    *outA = (uint8_t)a;
+}
+void* g_tintFilterVtable[1] = {(void*)&TintPixel};
+
+void __fastcall SetAnimPathHook(void* fish, void* /*edx*/, game::Str path) {
+    if (g_color > 0 && net::Connected()) {
+        void* filter = game::Alloc(game::kFilterSize);
+        if (filter) {
+            ((FilterCtorFn)game::kFilterCtor)(filter, 1);
+            *(void**)filter = g_tintFilterVtable;
+            ((SetFilterFn)(*(void***)fish)[game::kSetFilterSlot / 4])(fish, filter);
+            LOG("your fish: %s", kColorNames[g_color]);
+        }
+    }
+    g_origSetAnimPath(fish, path);
 }
 
 // ---- setup ------------------------------------------------------------------------
@@ -745,14 +950,17 @@ void Init(HMODULE self) {
     char v[256];
     GetPrivateProfileStringA("online", "name", buf, v, sizeof v, ini);
     g_name = v;
+    g_color = (int)GetPrivateProfileIntA("online", "color", 0, ini);
+    if (g_color < 0 || g_color >= net::kColors) g_color = 0;
     GetPrivateProfileStringA("online", "host", "", v, sizeof v, ini);
     g_hostAddress = v;
     if (GetEnvironmentVariableA("FFMOD_AUTO", v, sizeof v)) g_auto = v;
     if (GetEnvironmentVariableA("FFMOD_NAME", v, sizeof v)) g_name = v;
     if (GetEnvironmentVariableA("FFMOD_HOST", v, sizeof v)) g_hostAddress = v;
+    if (GetEnvironmentVariableA("FFMOD_COLOR", v, sizeof v)) g_color = atoi(v) % net::kColors;
     if (GetEnvironmentVariableA("FFMOD_PLAYERS", v, sizeof v)) g_autoPlayers = atoi(v);
     if (GetEnvironmentVariableA("FFMOD_START", v, sizeof v)) g_autoStart = v;
-    LOG("ffmod loaded: name=%s host=%s auto=%s", g_name.c_str(), g_hostAddress.c_str(), g_auto.c_str());
+    LOG("ffmod loaded: name=%s color=%d host=%s auto=%s", g_name.c_str(), g_color, g_hostAddress.c_str(), g_auto.c_str());
     if (g_save.ok) LOG("saved race: mode %d, stage %d (%s), score %d, lives %d", g_save.mode, g_save.stage, g_save.stageName.c_str(), g_save.keeper[1], g_save.keeper[0]);
 
     if (!archive::Open(g_dir + L"FFArchive.saf")) LOG("could not read FFArchive.saf");
@@ -760,6 +968,7 @@ void Init(HMODULE self) {
     g_origAction = (game::ActionFn)SwapSlot(game::kActionSlot, (void*)&ActionHook);
     g_origPresent = (game::PresentFn)SwapSlot(game::kPresentSlot, (void*)&PresentHook);
     g_origStageAction = (game::ActionFn)SwapSlot(game::kStageActionSlot, (void*)&StageActionHook);
+    g_origSetAnimPath = (SetAnimPathFn)SwapSlot(game::kPlayerAnimPathSlot, (void*)&SetAnimPathHook);
     LOG("hooks in place");
     (void)self;
 }

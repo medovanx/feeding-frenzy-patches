@@ -22,8 +22,9 @@ namespace net {
 namespace {
 constexpr uint16_t kUdpPort = 47321;
 constexpr uint16_t kTcpPort = 47322;
-constexpr char kQuery[] = "FFLAN2?";
-constexpr char kMagic[] = "FFLAN2";
+// Version 3 adds fish colours; older games do not see these rooms (and the other way round).
+constexpr char kQuery[] = "FFLAN3?";
+constexpr char kMagic[] = "FFLAN3";
 constexpr size_t kMaxName = 24;
 enum : uint8_t { kHello = 1, kAction = 2, kState = 3, kBye = 4, kWelcome = 5, kReject = 6, kRoster = 7, kReady = 8 };
 
@@ -37,6 +38,7 @@ struct Client {
     int id = -1;           // -1 until it said hello and was let in
     std::string name;
     bool ready = false;
+    int color = 0;
     std::string in;        // bytes received, not yet a whole message
 };
 
@@ -49,6 +51,7 @@ struct SeenRoom {
 std::mutex g_lock;
 std::string g_status = "Not connected";
 std::string g_myName;
+int g_myColor = 0;
 std::string g_roomName;
 std::vector<Player> g_roster;
 std::deque<std::string> g_actions;
@@ -192,6 +195,7 @@ std::string EncodeRoster(const std::vector<Player>& r) {
     for (auto& p : r) {
         out += (char)p.id;
         out += (char)(p.ready ? 1 : 0);
+        out += (char)p.color;
         out += (char)p.name.size();
         out += p.name;
     }
@@ -202,12 +206,13 @@ std::vector<Player> DecodeRoster(const std::string& b) {
     std::vector<Player> r;
     if (b.empty()) return r;
     size_t n = (uint8_t)b[0], i = 1;
-    while (r.size() < n && i + 3 <= b.size()) {
+    while (r.size() < n && i + 4 <= b.size()) {
         Player p;
         p.id = (uint8_t)b[i];
         p.ready = b[i + 1] != 0;
-        size_t len = (uint8_t)b[i + 2];
-        i += 3;
+        p.color = (uint8_t)b[i + 2] % kColors;
+        size_t len = (uint8_t)b[i + 3];
+        i += 4;
         if (i + len > b.size()) break;
         p.name = b.substr(i, len);
         i += len;
@@ -224,9 +229,9 @@ void SendToClients(uint8_t type, const std::string& body, int except = -1) {
 
 void PublishRoster() {
     std::vector<Player> r;
-    r.push_back({0, g_myName, true});
+    r.push_back({0, g_myName, true, g_myColor});
     for (auto& c : g_clients)
-        if (c.id >= 0) r.push_back({c.id, c.name, c.ready});
+        if (c.id >= 0) r.push_back({c.id, c.name, c.ready, c.color});
     std::sort(r.begin() + 1, r.end(), [](const Player& a, const Player& b) { return a.id < b.id; });
     {
         std::lock_guard<std::mutex> g(g_lock);
@@ -269,7 +274,7 @@ bool HostHandle(Client& c, uint8_t type, const std::string& body) {
         if (c.id >= 0) return true;
         if (Welcomed() >= kMaxPlayers - 1) {
             SendStr(c.s, kReject, "The room is full (" + std::to_string(kMaxPlayers) + " players)");
-            LOG("turned away %s: the room is full", CleanName(body).c_str());
+            LOG("turned away %s: the room is full", CleanName(body.empty() ? body : body.substr(1)).c_str());
             return false;
         }
         int id = 1;
@@ -278,7 +283,8 @@ bool HostHandle(Client& c, uint8_t type, const std::string& body) {
             for (auto& o : g_clients) used |= o.id == id;
             if (!used) break;
         }
-        c.name = CleanName(body);
+        c.color = body.empty() ? 0 : (uint8_t)body[0] % kColors;
+        c.name = CleanName(body.empty() ? body : body.substr(1));
         {
             std::lock_guard<std::mutex> g(g_clientsLock);
             c.id = id;
@@ -443,7 +449,7 @@ void GuestThread(Room room) {
     BOOL nd = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&nd, sizeof nd);
     g_sock = s;
-    SendStr(s, kHello, g_myName);
+    SendStr(s, kHello, std::string(1, (char)g_myColor) + g_myName);
     std::string in, body;
     char buf[4096];
     bool rejected = false, done = false;
@@ -610,10 +616,11 @@ void BrowseThread(std::string extra) {
 
 }  // namespace
 
-static void Launch(Role role, const std::string& name) {
+static void Launch(Role role, const std::string& name, int color) {
     Stop();
     g_stop = false;
     g_myName = CleanName(name);
+    g_myColor = color >= 0 && color < kColors ? color : 0;
     g_role = role;
     g_myId = -1;
     g_racing = false;
@@ -625,18 +632,18 @@ static void Launch(Role role, const std::string& name) {
     g_rooms.clear();
 }
 
-void HostStart(const std::string& myName) {
+void HostStart(const std::string& myName, int myColor) {
     if (!WsaUp()) return SetStatus("Networking is not available");
-    Launch(Role::Host, myName);
+    Launch(Role::Host, myName, myColor);
     g_roomName = g_myName + "'s room";
     g_thread = std::thread(HostThread);
 }
 
 void SetRacing(bool racing) { g_racing = racing; }
 
-void BrowseStart(const std::string& myName, const std::string& extraAddress) {
+void BrowseStart(const std::string& myName, int myColor, const std::string& extraAddress) {
     if (!WsaUp()) return SetStatus("Networking is not available");
-    Launch(Role::Browsing, myName);
+    Launch(Role::Browsing, myName, myColor);
     g_thread = std::thread(BrowseThread, extraAddress);
 }
 
@@ -651,7 +658,7 @@ std::vector<Room> Rooms() {
 
 void JoinRoom(const Room& room) {
     std::string name = g_myName;
-    Launch(Role::Guest, name);
+    Launch(Role::Guest, name, g_myColor);
     g_roomName = room.name;
     g_thread = std::thread(GuestThread, room);
 }
@@ -763,9 +770,10 @@ std::vector<RemoteFish> Remotes() {
     for (auto& [id, r] : g_remotes) {
         if (id == g_myId) continue;
         std::string name = "Player " + std::to_string(id + 1);
+        int color = 0;
         for (auto& p : g_roster)
-            if (p.id == id) name = p.name;
-        out.push_back({id, name, r.s, now - r.t});
+            if (p.id == id) name = p.name, color = p.color;
+        out.push_back({id, name, color, r.s, now - r.t});
     }
     return out;
 }

@@ -6,6 +6,8 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 
 ![Widescreen gameplay](screenshots/gameplay.png)
 
+![Your name and fish colour on the Online screen](screenshots/online-name.png)
+
 ![A room with five players, ready to race](screenshots/lobby.png)
 
 ![Racing: the other players' standings under the bar](screenshots/race.png)
@@ -21,6 +23,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Online rooms (LAN, or over a VPN) | Done: create a room or pick one from the rooms list, up to 5 players, Ready, the host starts the race |
 | Racing | Done: everyone's fish in your ocean, live standings, start stages together |
 | Saved races | Done: a new room can carry on from the host's saved stage, everyone with their own score and lives |
+| Name and fish colour | Done: typed and picked on the Online screen; your fish is that colour in your game and everyone else's |
 | Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
 
 ## Install
@@ -33,7 +36,7 @@ The first run backs up `FFArchive.saf` and `FeedingFrenzy.exe` to `.orig` copies
 Use [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) for a sharp, borderless fullscreen picture (otherwise the game switches your monitor to a low resolution): put its `ddraw.dll` and `ddraw.ini` next to `FeedingFrenzy.exe` and set `fullscreen=true`, `windowed=true` and `maintas=true` in the ini. With the widescreen patch the picture fills a 16:9 screen with no black bars.
 
 ## Play online
-Everyone installs the patch. Then:
+Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), and click a colour for your fish; the first colour keeps the fish as the game draws it. Then:
 
 1. One player clicks **Online** on the main menu, then **Create**. That opens their room. Windows may ask whether Feeding Frenzy may use the network: allow it (private networks are enough).
 2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5). Click a room to join it.
@@ -43,20 +46,22 @@ Everyone installs the patch. Then:
 
 **Saved races.** Every player's game remembers where they got to in their last online race: the stage, and their score and lives as that stage began. Next time, in any room, the host's room shows a third choice, **Saved Race**, with the stage and score it would carry on from. The host clicks **Go** under it and everyone starts the host's saved stage, each with their own saved score and lives (a player with no saved race starts that stage fresh). The save is in `ffmod.ini`, section `[race]`.
 
-While you race, the other players' fish swim in your ocean as see-through ghosts with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
+While you race, your fish is your colour and the other players' fish swim in your ocean as see-through ghosts in their colours, with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
 
 Not on the same network? Use a VPN that puts you on one network (Radmin VPN, ZeroTier and the like); the rooms list finds rooms over it too. If a room still does not show up, put the host's address in `ffmod.ini` next to `FeedingFrenzy.exe` and the rooms list asks that address too:
 
 ```ini
 [online]
-name=Fishy          ; the name the others see (default: your Windows user name)
+name=Fishy          ; the name the others see (default: your Windows user name; set on the Online screen)
+color=6             ; your fish colour, 0-8 (set on the Online screen)
 host=192.168.1.20   ; also look for a room at this address
 ```
 
 The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
 ## Tests
-- `python Patches/tools/test_online.py` plays a full room on this PC: it starts six windowed copies of the patched game (in `%TEMP%\ffmod-test`), one creating a room and four joining it from the rooms list, and checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
+- `python Patches/tools/test_online.py` plays a full room on this PC: it starts six windowed copies of the patched game (in `%TEMP%\ffmod-test`), one creating a room and four joining it from the rooms list, and checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour (and tints its own), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
+- `python Patches/tools/test_name.py` types a new name on the Online screen and picks a colour, and checks that both are kept, that the typing sets off nothing else in the game, and that a restarted game reads them back.
 - `python Patches/tools/test_resume.py` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
 - `python Patches/tools/test_screens.py` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens (in `%TEMP%\ffmod-screens`).
 - `python Patches/tools/check_bubble.py` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
