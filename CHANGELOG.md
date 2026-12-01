@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Shared sea, first version: in a room the host's game runs the fish and every other player's sea shows the same fish in the same places (their own spawners are switched off). A fish eaten in any game is gone from every sea. Players eating each other comes next.
+- `fftest sea` checks two games share their fish and eaten fish.
+- `FFMOD_DUMP=1` logs the stage's fish and spawners (a development aid).
+
 ## 0.9.0
 - Fish species: arrows beside the Online screen's fish pick the stage's own fish or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, and the unused Spike and Max), saved in `ffmod.ini`. In a room your fish gets that species' art, mouth, hit box and eating frames (the stage's speed stays), and the others see it as that species.
 - The online protocol carries each player's species (rooms of 0.8 and older no longer show up).

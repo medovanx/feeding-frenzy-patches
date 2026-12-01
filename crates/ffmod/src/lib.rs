@@ -20,6 +20,8 @@ mod archive;
 mod game;
 mod log;
 mod net;
+mod probe;
+mod sea;
 mod sprites;
 
 use game::{Obj, Str, field};
@@ -202,6 +204,7 @@ struct Mod {
     species: i32,
     body_fish: Obj, // the player fish being built with another species' body
     body: Body,
+    sea: sea::Sea,
     orig_wnd_proc: isize,
     wnd_unicode: bool,
     running_remote: bool, // an action another player asked for is being run
@@ -670,6 +673,14 @@ fn follow_late() {
 }
 
 fn run_action(action: &str) {
+    if let Some(rest) = action.strip_prefix("ate|") {
+        // A player ate one of the shared sea's fish.
+        let mut it = rest.split('|').map(|v| v.parse::<usize>());
+        if let (Some(Ok(spawner)), Some(Ok(slot))) = (it.next(), it.next()) {
+            sea::eaten_elsewhere(spawner, slot);
+        }
+        return;
+    }
     if let Some(rest) = action.strip_prefix("resume|") {
         let mut it = rest.split('|').map(|v| v.parse::<i32>());
         if let (Some(Ok(mode)), Some(Ok(stage))) = (it.next(), it.next())
@@ -1325,6 +1336,22 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
         send_my_state();
     }
     watch_stage();
+    // The shared sea (taken out while it runs: it calls into the game).
+    let mut sea = std::mem::take(&mut st().sea);
+    sea.tick(now(), st().playing);
+    st().sea = sea;
+    if !game::player().is_null() && std::env::var("FFMOD_DUMP").is_ok() {
+        static mut DONE: u32 = 0;
+        // SAFETY: the game's thread only.
+        unsafe {
+            if DONE == 0 {
+                DONE = now();
+            } else if DONE != 1 && now().wrapping_sub(DONE) > 14000 {
+                probe::dump_stage();
+                DONE = 1;
+            }
+        }
+    }
     watch_room();
     draw_overlay(display);
     // SAFETY: the game's own present.
@@ -1474,6 +1501,7 @@ fn init() {
             species: 0,
             body_fish: std::ptr::null_mut(),
             body: Body::default(),
+            sea: sea::Sea::default(),
             orig_wnd_proc: 0,
             wnd_unicode: false,
             running_remote: false,

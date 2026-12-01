@@ -535,3 +535,56 @@ pub fn species(folder: &Path) -> bool {
     println!("screenshots in {}", base.display());
     !c.failed()
 }
+
+/// The shared sea: a host and a player race; the player's sea shows the host's fish
+/// (the same fish in play, where the host's are), and a fish the player eats is gone from
+/// the host's sea too.
+pub fn sea(folder: &Path) -> bool {
+    let base = temp("ffmod-sea");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start::new("host", "Host"));
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut c = Checks::default();
+    c.check(
+        "both stages are running",
+        wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    c.check("the host sends its sea", wait_for(|| log("Host").contains("sea: sending"), 15.0));
+    c.check(
+        "the player's game follows it and brings the host's fish into play",
+        wait_for(|| log("Ann").contains("sea: following the host's sea") && log("Ann").contains("sea: brought"), 15.0),
+    );
+    // The same fish in play in both seas (a fish or two may be on its way in or out).
+    let in_play = |l: &str| -> Option<std::collections::BTreeSet<String>> {
+        let line = l.lines().rev().find(|x| x.contains("sea: in play here"))?;
+        let inside = line.split('[').nth(1)?.trim_end_matches(']');
+        Some(inside.split_whitespace().map(String::from).collect())
+    };
+    sleep(4.0);
+    let (h, a) = (in_play(&log("Host")).unwrap_or_default(), in_play(&log("Ann")).unwrap_or_default());
+    let common = h.intersection(&a).count();
+    println!("  host's sea {} fish, player's {}, {} the same", h.len(), a.len(), common);
+    c.check("both seas have the same fish in play", !h.is_empty() && common + 2 >= h.len().max(a.len()));
+    screenshot(host.id(), &base.join("host.png"));
+    screenshot(ann.id(), &base.join("ann.png"));
+    // The player swims around eating; what they eat leaves the host's sea.
+    swim_mouse(ann.id(), 20.0);
+    c.check(
+        "a fish the player eats is gone from the host's sea too",
+        wait_for(|| log("Host").contains("was eaten by another player"), 10.0),
+    );
+    screenshot(host.id(), &base.join("host-after.png"));
+    screenshot(ann.id(), &base.join("ann-after.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}

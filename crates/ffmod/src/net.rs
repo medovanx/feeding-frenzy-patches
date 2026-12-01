@@ -39,6 +39,7 @@ const WELCOME: u8 = 5;
 const REJECT: u8 = 6;
 const ROSTER: u8 = 7;
 const READY: u8 = 8;
+const SEA: u8 = 9; // host -> players: the fish in the host's sea (see sea.rs)
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -145,6 +146,7 @@ struct Shared {
     actions: VecDeque<String>,
     events: VecDeque<String>,
     remotes: BTreeMap<i32, (FishState, Instant)>,
+    sea: Option<Vec<u8>>, // the host's sea, as last received
     rooms: Vec<SeenRoom>,
 }
 
@@ -158,6 +160,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     actions: VecDeque::new(),
     events: VecDeque::new(),
     remotes: BTreeMap::new(),
+    sea: None,
     rooms: Vec::new(),
 });
 
@@ -654,6 +657,7 @@ fn guest_thread(room: Room) {
                     g.roster = r;
                 }
                 ACTION => shared().actions.push_back(saf::latin1(&body)),
+                SEA => shared().sea = Some(body),
                 STATE => {
                     if body.len() == 1 + FishState::SIZE
                         && body[0] as i32 != MY_ID.load(Ordering::SeqCst)
@@ -765,6 +769,7 @@ fn launch(role: Role, name: &str, color: i32, species: i32) {
     g.actions.clear();
     g.events.clear();
     g.remotes.clear();
+    g.sea = None;
     g.rooms.clear();
 }
 
@@ -898,6 +903,18 @@ pub fn send_action(action: &str) {
 /// Actions another player asked this game to run.
 pub fn pop_action() -> Option<String> {
     shared().actions.pop_front()
+}
+
+/// Host: the fish in its sea, to every player.
+pub fn send_sea(body: &[u8]) {
+    if role() == Role::Host {
+        send_to_clients(&mut CLIENTS.lock().unwrap(), SEA, body, -1);
+    }
+}
+
+/// Player: the host's sea, once (None until a new one arrives).
+pub fn take_sea() -> Option<Vec<u8>> {
+    shared().sea.take()
 }
 
 pub fn send_state(st: &FishState) {
