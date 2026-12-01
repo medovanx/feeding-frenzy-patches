@@ -27,6 +27,8 @@ struct Frame {
 
 // Swim frames of a species (animPath), loaded on first use. Empty while loading or on failure.
 const std::vector<Frame>* Swim(const std::string& animPath);
+// Any of a species' animations: "swim", "turn", "eat", "idle".
+const std::vector<Frame>* Anim(const std::string& animPath, const std::string& set);
 
 // One of the game's bitmap fonts (an XML glyph table and a PNG of white letters).
 struct Font {

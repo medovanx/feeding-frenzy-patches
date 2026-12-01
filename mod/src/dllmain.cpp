@@ -185,12 +185,36 @@ void DrawGameText(HDC dc, const char* font, int x, int y, const std::string& s, 
 void DrawGhost(HDC dc, const net::FishState& r) {
     void* stage = game::Stage();
     if (!stage) return;
-    const auto* frames = sprites::Swim(archive::SpeciesForStage(r.stage));
-    if (!frames || frames->empty()) return;
+    std::string species = archive::SpeciesForStage(r.stage);
+    const auto* swim = sprites::Anim(species, "swim");
+    const auto* turn = sprites::Anim(species, "turn");
+    const auto* eat = sprites::Anim(species, "eat");
+    if (!swim || swim->empty()) return;
     void* layer = game::Field<void*>(stage, game::kStageLayer);
     float ox = layer ? game::Field<float>(layer, game::kPosX) : 0.f;
     float oy = layer ? game::Field<float>(layer, game::kPosY) : 0.f;
-    const auto& fr = (*frames)[(GetTickCount() / 33) % frames->size()];
+
+    // Play the game's turn animation when the fish changes direction, and its eat
+    // animation when the other player's score goes up; swim otherwise.
+    static float lastSx = 0;
+    static int lastScore = 0;
+    static DWORD turnAt = 0, eatAt = 0;
+    DWORD now = GetTickCount();
+    if (lastSx != 0 && (lastSx < 0) != (r.sx < 0)) turnAt = now;
+    if (r.score > lastScore && lastScore >= 0) eatAt = now;
+    lastSx = r.sx;
+    lastScore = r.score;
+    const std::vector<sprites::Frame>* set = swim;
+    DWORD started = 0;
+    if (eat && !eat->empty() && now - eatAt < eat->size() * 33) {
+        set = eat;
+        started = eatAt;
+    } else if (turn && !turn->empty() && now - turnAt < turn->size() * 33) {
+        set = turn;
+        started = turnAt;
+    }
+    size_t idx = started ? ((now - started) / 33) % set->size() : (now / 33) % set->size();
+    const auto& fr = (*set)[idx];
     float s = fabsf(r.sy) > 0.01f ? fabsf(r.sy) : 0.4f;
     int w = (int)(fr.w * s), h = (int)(fr.h * s);
     // Ease towards the last position received (updates come 20 times a second).
@@ -327,7 +351,7 @@ void Tour() {
     } else if (step == 2 && t > 15000) {
         LOG("tour: playing");
         step = 3;
-    } else if (step == 3 && t > 18000) {
+    } else if (step == 3 && t > 18000 && g_auto != "play") {
         HWND w = FindWindowA(nullptr, "Feeding Frenzy");
         PostMessageA(w, WM_KEYDOWN, 'P', 0);
         PostMessageA(w, WM_CHAR, 'p', 0);
@@ -339,7 +363,7 @@ void Tour() {
 
 void AutoPilot() {
     // FFMOD_AUTO=host|join: used by tools/test_online.py to play both sides on one PC.
-    if (g_auto == "tour" || g_auto == "timetour") {
+    if (g_auto == "tour" || g_auto == "timetour" || g_auto == "play") {
         Tour();
         return;
     }

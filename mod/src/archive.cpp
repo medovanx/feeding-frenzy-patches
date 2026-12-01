@@ -181,12 +181,14 @@ int FrameNumber(const std::string& name) {
     return atoi(name.substr(prev + 1, dot - prev - 1).c_str());
 }
 
-void Load(std::string animPath) {
+void Load(std::string key) {
+    std::string animPath = key.substr(0, key.find('|'));
+    std::string set = key.substr(key.find('|') + 1);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWICImagingFactory* wic = nullptr;
     std::vector<Frame> frames;
     if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
-        auto names = archive::List(animPath + "swim/");
+        auto names = archive::List(animPath + set + "/");
         std::vector<std::string> colours;
         for (auto& n : names) {
             size_t slash = n.rfind('/');
@@ -207,9 +209,9 @@ void Load(std::string animPath) {
         }
         wic->Release();
     }
-    LOG("sprites: %s -> %u swim frames", animPath.c_str(), (unsigned)frames.size());
+    LOG("sprites: %s%s -> %u frames", animPath.c_str(), set.c_str(), (unsigned)frames.size());
     std::lock_guard<std::mutex> g(g_lock);
-    g_ready[animPath] = std::move(frames);
+    g_ready[key] = std::move(frames);
 }
 }  // namespace
 
@@ -323,15 +325,18 @@ void DrawString(HDC dc, const Font* f, int x, int y, const std::string& s, COLOR
     DeleteDC(mem);
 }
 
-const std::vector<Frame>* Swim(const std::string& animPath) {
+const std::vector<Frame>* Anim(const std::string& animPath, const std::string& set) {
+    std::string key = animPath + "|" + set;
     std::lock_guard<std::mutex> g(g_lock);
-    auto it = g_ready.find(animPath);
+    auto it = g_ready.find(key);
     if (it != g_ready.end()) return &it->second;
-    if (!g_loading[animPath]) {
-        g_loading[animPath] = true;
-        std::thread(Load, animPath).detach();
+    if (!g_loading[key]) {
+        g_loading[key] = true;
+        std::thread(Load, key).detach();
     }
     return nullptr;
 }
+
+const std::vector<Frame>* Swim(const std::string& animPath) { return Anim(animPath, "swim"); }
 
 }  // namespace sprites

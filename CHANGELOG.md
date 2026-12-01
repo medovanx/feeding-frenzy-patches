@@ -3,7 +3,7 @@
 ## 0.3.0
 - Online play: the Online bubble opens an Online screen (in the style of Game Options) with Create, Connect, End and Back. The guest finds the host on the network by itself, or connects to the address in `ffmod.ini`.
 - When connected, the host's New Game or Time Attack starts both games; a stage's Continue starts both when both are on that stage's start screen.
-- Each player sees the other's fish swimming in their ocean (the game's own fish art, see-through, with their name) and their score, and which stage they are on when it differs.
+- Each player sees the other's fish swimming in their ocean (the game's own fish art and its swim, turn and eat animations, see-through, with their name) and their score, and which stage they are on when it differs.
 - `ffmod.dll` (C++) is loaded by the patched exe; a built copy is in `bin/`.
 - The logo the game draws over its screens is centred on the wide screen.
 - `tools/test_online.py` plays both sides of an online game on one PC; `tools/test_screens.py` checks every backdrop, Time Attack and the pause screen.
