@@ -82,7 +82,20 @@ const SEND_EVERY_MS: u32 = 50;
 const FISH_CLASS: usize = 0x1a0; // std::string: the class other fish react to
 const FISH_SIZE: usize = 0x174; // the size fish compare (to chase or to flee)
 const FISH_OPACITY: usize = 0x48;
-const FISH_TARGET: usize = 0x344; // the fish it is reacting to (chasing or fleeing)
+const FISH_TARGET: usize = 0x344;
+/// The fish the player's own fish started eating since the last frame (PlayerFish eat,
+/// virtual +0x160, 0x4154b0, which the eating pass 0x437830 calls).
+static MY_BITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+pub const PLAYER_EAT_SLOT: usize = 0x4a2910 + 0x160;
+pub static ORIG_PLAYER_EAT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+type Eat = unsafe extern "thiscall" fn(Obj, Obj) -> u32;
+
+pub unsafe extern "fastcall" fn player_eat_hook(this: Obj, _edx: Obj, victim: Obj) -> u32 {
+    MY_BITES.lock().unwrap().push(victim as usize);
+    let orig = ORIG_PLAYER_EAT.load(std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: the player's own eat.
+    unsafe { std::mem::transmute::<usize, Eat>(orig)(this, victim) }
+} // the fish it is reacting to (chasing or fleeing)
 
 type Revive = unsafe extern "thiscall" fn(Obj);
 type AddFish = unsafe extern "thiscall" fn(Obj, Obj, i32);
@@ -125,6 +138,7 @@ pub struct Sea {
     target: HashMap<(u8, u16), Seen>,      // the host's sea, as last received
     target_at: u32,                        // when it came
     shown: HashMap<(u8, u16), (f32, f32)>, // where each fish is drawn (eased towards the host's)
+    mine: HashMap<usize, u32>,             // fish this player's fish was eating, and when
     eaten: HashMap<(u8, u16), u32>,        // eaten here: not brought back while the host catches up
     spawners_off: bool,
     heard: u32, // when the host's sea (of this stage) last came
@@ -363,6 +377,11 @@ impl Sea {
             return;
         }
         self.eaten.retain(|_, at| now.wrapping_sub(*at) < 1500);
+        // The fish this player's own fish ate (its eat, hooked below): only those count.
+        self.mine.retain(|_, at| now.wrapping_sub(*at) < 3000);
+        for v in MY_BITES.lock().unwrap().drain(..) {
+            self.mine.insert(v, now);
+        }
         let mut brought = 0;
         for (i, (spawner, pool)) in pools.iter().enumerate() {
             for (j, &fish) in pool.iter().enumerate() {
@@ -370,11 +389,20 @@ impl Sea {
                 match self.target.get(&key) {
                     Some(seen) => {
                         if !alive(fish) {
-                            if self.shown.contains_key(&key) {
-                                // It was in play here and is gone: eaten in this game.
+                            if self.shown.contains_key(&key) && self.mine.contains_key(&(fish as usize)) {
+                                // Eaten by this player: gone from the host's sea too.
                                 self.shown.remove(&key);
                                 self.eaten.insert(key, now);
                                 net::send_action(&format!("ate|{i}|{j}"));
+                                continue;
+                            }
+                            if self.shown.contains_key(&key) {
+                                // Eaten by another fish in this game only: it is still in the
+                                // host's sea, so back it comes (after a moment, unless the
+                                // host's sea loses it too).
+                                self.shown.remove(&key);
+                                self.eaten.insert(key, now);
+                                log!("sea: fish {i}.{j} was eaten by a fish here only; back soon");
                                 continue;
                             }
                             if self.eaten.contains_key(&key) {

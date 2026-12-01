@@ -2218,6 +2218,10 @@ fn init() {
     st().orig_set_hot_spot = game::swap_slot(game::PLAYER_HOT_SPOT_SLOT, set_hot_spot_hook as *const () as usize);
     st().orig_set_collision = game::swap_slot(game::PLAYER_COLLISION_SLOT, set_collision_hook as *const () as usize);
     st().orig_set_eat_finish = game::swap_slot(game::PLAYER_EAT_FINISH_SLOT, set_eat_finish_hook as *const () as usize);
+    sea::ORIG_PLAYER_EAT.store(
+        game::swap_slot(sea::PLAYER_EAT_SLOT, sea::player_eat_hook as *const () as usize),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     st().orig_set_unsafe_eat = game::swap_slot(game::PLAYER_UNSAFE_EAT_SLOT, set_unsafe_eat_hook as *const () as usize);
     log!("hooks in place");
 }

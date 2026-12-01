@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.14.1
+- Fixed: in a shared sea, a fish that another fish ate in one player's game was taken out of everyone's sea, as if that player had eaten it. Now only the fish a player's own fish eats (its eat, PlayerFish +0x160, is watched) leave the host's sea; one eaten by another fish in that game only comes back after a moment, as it is still in the host's sea.
+
 ## 0.14.0
 - Joining a race already on: a player who joins a room while the host races is sent straight to the host's stage (with a fresh score), and Continue puts them in the shared sea.
 - `fftest latejoin` checks it.
