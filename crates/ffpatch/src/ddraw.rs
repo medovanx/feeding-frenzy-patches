@@ -1,9 +1,14 @@
 //! cnc-ddraw (github.com/FunkyFr3sh/cnc-ddraw, MIT): a DirectDraw replacement that gives
-//! the game a sharp, borderless fullscreen picture on modern Windows. A copy ships in
-//! bin/cnc-ddraw; the patcher puts it next to the game when the game has none yet, with
-//! settings of our own, and takes it away again on --restore.
+//! the game a sharp, borderless fullscreen picture on modern Windows. The copy in
+//! bin/cnc-ddraw is built into the patcher, which puts it next to the game when the game
+//! has none yet, with settings of our own and its license, and takes it away again on
+//! --restore.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+const DLL: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../bin/cnc-ddraw/ddraw.dll"));
+const LICENSE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../bin/cnc-ddraw/LICENSE"));
+const LICENSE_FILE: &str = "ddraw-LICENSE.txt";
 
 const MARK: &str = "; Written by ffpatch";
 
@@ -29,28 +34,11 @@ hook=4
 savesettings=0
 ";
 
-/// The bundled ddraw.dll: in cnc-ddraw next to this program (bin/), or in bin/cnc-ddraw
-/// of a folder above it (a build in target/).
-pub fn bundled() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok()?;
-    let mut dir = me.parent();
-    while let Some(d) = dir {
-        for p in [d.join("cnc-ddraw").join("ddraw.dll"), d.join("bin").join("cnc-ddraw").join("ddraw.dll")] {
-            if p.exists() {
-                return Some(p);
-            }
-        }
-        dir = d.parent();
-    }
-    None
-}
-
 /// What install did, for the patcher to say.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Added,
     Kept,
-    NotBundled,
 }
 
 /// Put cnc-ddraw next to the game, unless it has a ddraw.dll already (then the player's
@@ -60,8 +48,9 @@ pub fn install(folder: &Path) -> Result<Installed, String> {
     if dll.exists() {
         return Ok(Installed::Kept);
     }
-    let Some(src) = bundled() else { return Ok(Installed::NotBundled) };
-    std::fs::copy(&src, &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
+    std::fs::write(&dll, DLL).map_err(|e| format!("{}: {e}", dll.display()))?;
+    let notice = format!("ddraw.dll is cnc-ddraw (https://github.com/FunkyFr3sh/cnc-ddraw), unchanged.\n\n{LICENSE}");
+    std::fs::write(folder.join(LICENSE_FILE), notice.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
     // Our settings go with our copy; a ddraw.ini left from another copy is kept as .bak.
     let ini = folder.join("ddraw.ini");
     if ini.exists() && !std::fs::read_to_string(&ini).is_ok_and(|t| t.starts_with(MARK)) {
@@ -75,15 +64,13 @@ pub fn install(folder: &Path) -> Result<Installed, String> {
 /// ours, so a player's own cnc-ddraw (even the same version) stays.
 pub fn remove(folder: &Path) -> Result<bool, String> {
     let (dll, ini) = (folder.join("ddraw.dll"), folder.join("ddraw.ini"));
-    let same_dll = match (bundled(), std::fs::read(&dll)) {
-        (Some(src), Ok(have)) => std::fs::read(src).is_ok_and(|b| b == have),
-        _ => false,
-    };
+    let same_dll = std::fs::read(&dll).is_ok_and(|have| have == DLL);
     let our_ini = std::fs::read_to_string(&ini).is_ok_and(|t| t.starts_with(MARK));
     if !(same_dll && our_ini) {
         return Ok(false);
     }
     std::fs::remove_file(&dll).map_err(|e| format!("{}: {e} (close Feeding Frenzy first)", dll.display()))?;
     std::fs::remove_file(&ini).map_err(|e| format!("{}: {e}", ini.display()))?;
+    let _ = std::fs::remove_file(folder.join(LICENSE_FILE));
     Ok(true)
 }

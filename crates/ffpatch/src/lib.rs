@@ -109,12 +109,11 @@ pub fn patch(folder: &Path) -> Result<(), String> {
     let exe = std::fs::read(folder.join("FeedingFrenzy.exe.orig")).map_err(|e| e.to_string())?;
     write(&folder.join("FeedingFrenzy.exe"), &build_exe(&exe)?)?;
     if !online::install_dll(folder)? {
-        println!("Warning: ffmod.dll was not found next to ffpatch.exe; online play will not work");
+        println!("Warning: this patcher has no ffmod.dll in it or next to it; online play will not work");
     }
     match ddraw::install(folder)? {
         ddraw::Installed::Added => println!("Added cnc-ddraw (ddraw.dll and ddraw.ini) for a sharp fullscreen picture"),
         ddraw::Installed::Kept => println!("Kept the ddraw.dll already in the game folder"),
-        ddraw::Installed::NotBundled => println!("Warning: cnc-ddraw was not found next to ffpatch.exe"),
     }
     println!("Patched: widescreen 854 x 480, online play");
     Ok(())

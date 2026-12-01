@@ -27,14 +27,15 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
 
 ## Install
-1. Clone this repo into the game folder as `Patches` (next to `FeedingFrenzy.exe`).
-2. Close the game and run `Patches\bin\ffpatch.exe`.
+1. Download `FeedingFrenzyPatches-vX.Y.Z.exe` from the latest [release](../../releases/latest).
+2. Close the game and put the exe in the game folder, next to `FeedingFrenzy.exe`.
+3. Run it.
 
-`bin/` has ready-built copies of the patcher and of `ffmod.dll`, so nothing else needs installing. To build them yourself, install [Rust](https://rustup.rs) (1.100 or newer) and run `cargo build --release` in `Patches`; the built `ffpatch.exe` and `ffmod.dll` are in `target\i686-pc-windows-msvc\release` (both are 32-bit, like the game).
+That is all: the one exe carries `ffmod.dll` and cnc-ddraw inside it, and nothing else needs installing. Windows SmartScreen may warn about a downloaded program it does not know yet; choose **More info**, then **Run anyway**.
 
 The first run backs up `FFArchive.saf` and `FeedingFrenzy.exe` to `.orig` copies. Every run rebuilds the patched files from those backups, so running it again after an update is safe.
 
-The patcher also adds [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT, a copy is in [`bin/cnc-ddraw`](bin/cnc-ddraw)): it gives the game a sharp, borderless fullscreen picture at your monitor's resolution instead of switching the monitor to 640 x 480, and with the widescreen patch the picture fills a 16:9 screen with no black bars. Its settings are in `ddraw.ini` next to the game. If the game folder already has a `ddraw.dll`, yours is kept, settings and all.
+The patcher also adds [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT; the copy in [`bin/cnc-ddraw`](bin/cnc-ddraw) is built into the patcher, which writes its license next to it as `ddraw-LICENSE.txt`): it gives the game a sharp, borderless fullscreen picture at your monitor's resolution instead of switching the monitor to 640 x 480, and with the widescreen patch the picture fills a 16:9 screen with no black bars. Its settings are in `ddraw.ini` next to the game. If the game folder already has a `ddraw.dll`, yours is kept, settings and all.
 
 ## Play online
 Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), click a colour for your fish (the first keeps it as the game draws it), and pick its species with the arrows beside the fish: the stage's own fish, or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, Spike and Max). Your fish swims there as the others will see it. Then:
@@ -62,7 +63,7 @@ host=192.168.1.20   ; also look for a room at this address
 The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
 ## Tests
-`fftest` (built with the rest, a copy is in `bin/`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `Patches\bin\fftest.exe <test>`:
+`fftest` (built with the rest, in `target\i686-pc-windows-msvc\release`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `fftest <test>`:
 
 - `online` plays a full room: six copies, one creating a room and four joining it from the rooms list. It checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour and species (and its own too), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
 - `name` types a new name on the Online screen and picks a colour, and checks that both are kept, that the screen shows your fish in that colour, that the typing sets off nothing else in the game, and that a restarted game reads them back.
@@ -75,8 +76,27 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
 `cargo test` checks the archive reader and writer.
 
+## Build
+Install [Rust](https://rustup.rs) (1.100 or newer); everything is 32-bit, like the game, so also run `rustup target add i686-pc-windows-msvc`. Then, in the repo:
+
+```
+cargo build --release
+```
+
+builds `ffpatch.exe`, `ffmod.dll` and `fftest.exe` in `target\i686-pc-windows-msvc\release` (a development `ffpatch.exe` installs the `ffmod.dll` next to it). A release build carries `ffmod.dll` inside it: build `ffmod` first, then `ffpatch` with `FFPATCH_EMBED_DLL` set to the built `ffmod.dll`, as [the release workflow](.github/workflows/release.yml) does.
+
+## Releases
+Releases are built by GitHub Actions. To make one: set the version in `Cargo.toml`, add a `## X.Y.Z` section to `CHANGELOG.md`, commit, then push a tag:
+
+```
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+The workflow checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs the format, lint and unit test checks, builds the patcher with `ffmod.dll` inside, and publishes the release with the exe, a zip (the exe, a README and the licenses), their SHA-256 sums, and the changelog section as notes. Every push also runs the same checks ([CI](.github/workflows/ci.yml)).
+
 ## Uninstall
-Close the game and run `Patches\bin\ffpatch.exe --restore`, or copy the `.orig` files back over `FFArchive.saf` and `FeedingFrenzy.exe`.
+Close the game and run `FeedingFrenzyPatches-vX.Y.Z.exe --restore` from a command prompt in the game folder, or copy the `.orig` files back over `FFArchive.saf` and `FeedingFrenzy.exe`.
 
 ## How it works
 The game keeps its menus, art and settings in `FFArchive.saf`, and refuses to start if a file in it has been changed. Each file, and the archive's table of contents, carries an MD5 hash started from a state seeded with `FFAS` instead of the standard one, so an edited archive needs new hashes. [`crates/saf`](crates/saf/src/lib.rs) reads and writes the archive with those hashes; the format is described at the top of that file.

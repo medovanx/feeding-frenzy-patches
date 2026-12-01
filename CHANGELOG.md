@@ -4,6 +4,8 @@
 - Fish species: arrows beside the Online screen's fish pick the stage's own fish or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, and the unused Spike and Max), saved in `ffmod.ini`. In a room your fish gets that species' art, mouth, hit box and eating frames (the stage's speed stays), and the others see it as that species.
 - The online protocol carries each player's species (rooms of 0.8 and older no longer show up).
 - `fftest species` plays a stage as every species.
+- Releases: one exe (`FeedingFrenzyPatches-vX.Y.Z.exe`) to put in the game folder and run, with `ffmod.dll` and cnc-ddraw inside it. It says what it did and waits for Enter when started with a double-click. GitHub Actions builds and publishes a release for every `vX.Y.Z` tag, and checks every push.
+- The prebuilt files are no longer kept in `bin/` (only cnc-ddraw, which goes into the patcher).
 
 ## 0.8.0
 - The Online screen shows your fish swimming beside the buttons, in the colour picked and with your name over it.

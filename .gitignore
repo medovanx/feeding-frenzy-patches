@@ -2,3 +2,6 @@ target/
 *.saf
 *.saf.orig
 *.saf.tmp
+bin/*.exe
+bin/*.dll
+!bin/cnc-ddraw/*.dll

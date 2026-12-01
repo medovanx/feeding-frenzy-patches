@@ -7,7 +7,7 @@
 use crate::img::{Gray, angle_in, in_ellipse, png_rgba, rounded_box};
 use image::{Luma, Rgba, RgbaImage, imageops};
 use saf::Archive;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 // Unused space at the end of .text (the section's data is 0x9d000 bytes, its code 0x9ca6e).
 const STUB_RVA: u32 = 0x9DA70;
@@ -347,18 +347,27 @@ pub fn add_loader(mut out: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Where a built ffmod.dll is: next to this program (a release folder, or bin/).
-pub fn find_dll() -> Option<PathBuf> {
-    let me = std::env::current_exe().ok()?;
-    let dir = me.parent()?;
-    let here = dir.join("ffmod.dll");
-    here.exists().then_some(here)
+/// ffmod.dll carried inside a release build (see build.rs).
+#[cfg(embed_ffmod)]
+const EMBEDDED_DLL: Option<&[u8]> = Some(include_bytes!(env!("FFMOD_DLL")));
+#[cfg(not(embed_ffmod))]
+const EMBEDDED_DLL: Option<&[u8]> = None;
+
+/// The ffmod.dll to install: the one inside a release build, else the one next to this
+/// program (a development build). In a release the copy next to the program may be the
+/// game's old one, so the one inside wins.
+pub fn dll_bytes() -> Option<Vec<u8>> {
+    if let Some(b) = EMBEDDED_DLL {
+        return Some(b.to_vec());
+    }
+    let here = std::env::current_exe().ok()?.with_file_name("ffmod.dll");
+    std::fs::read(here).ok()
 }
 
-/// Copy ffmod.dll next to the game.
+/// Write ffmod.dll next to the game.
 pub fn install_dll(folder: &Path) -> Result<bool, String> {
-    let Some(src) = find_dll() else { return Ok(false) };
-    std::fs::copy(&src, folder.join("ffmod.dll")).map_err(|e| {
+    let Some(bytes) = dll_bytes() else { return Ok(false) };
+    std::fs::write(folder.join("ffmod.dll"), bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
             "ffmod.dll is in use: close Feeding Frenzy and run this again".to_string()
         } else {

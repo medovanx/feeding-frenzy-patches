@@ -1,0 +1,98 @@
+# A version tag (v1.2.3) builds the release: one exe that players put in their game folder
+# and run, with ffmod.dll and cnc-ddraw inside it. The tag must match the version in
+# Cargo.toml, and CHANGELOG.md must have a "## 1.2.3" section (it becomes the notes).
+#
+# To release: set the version in Cargo.toml, add its CHANGELOG.md section, commit, then
+#   git tag v1.2.3 && git push origin v1.2.3
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (stable, 32-bit Windows target)
+        run: |
+          rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - name: Check the tag, Cargo.toml and CHANGELOG.md agree
+        id: version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate=$(cargo metadata --no-deps --format-version 1 | python -c "import json,sys; print(json.load(sys.stdin)['packages'][0]['version'])")
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $crate in Cargo.toml"; exit 1
+          fi
+          awk -v v="## $tag" '$0==v {on=1; next} /^## / {on=0} on' CHANGELOG.md | tr -d '\r' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## $tag' section"; exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check
+        run: |
+          cargo fmt --check
+          cargo clippy --release --workspace -- -D warnings
+          cargo test --release
+
+      - name: Build the patcher with ffmod.dll inside
+        shell: bash
+        run: |
+          cargo build --release -p ffmod
+          FFPATCH_EMBED_DLL=target/i686-pc-windows-msvc/release/ffmod.dll cargo build --release -p ffpatch -p fftest
+
+      - name: Package
+        shell: bash
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          out="dist"
+          mkdir -p "$out"
+          cp target/i686-pc-windows-msvc/release/ffpatch.exe "$out/FeedingFrenzyPatches-v$v.exe"
+          # The zip: the same exe, how to use it, and the licenses.
+          pkg="$out/FeedingFrenzyPatches-v$v"
+          mkdir -p "$pkg"
+          cp target/i686-pc-windows-msvc/release/ffpatch.exe "$pkg/FeedingFrenzyPatches.exe"
+          cp LICENSE "$pkg/LICENSE.txt"
+          cp bin/cnc-ddraw/LICENSE "$pkg/cnc-ddraw-LICENSE.txt"
+          cat > "$pkg/README.txt" <<EOF
+          Feeding Frenzy patches $v: widescreen and online play for Feeding Frenzy (2005).
+
+          1. Close the game.
+          2. Put FeedingFrenzyPatches.exe in the game folder, next to FeedingFrenzy.exe.
+          3. Run it. It backs up FFArchive.saf and FeedingFrenzy.exe to .orig files, then
+             patches the game. Running it again (or a newer version) is safe.
+
+          To undo: run "FeedingFrenzyPatches.exe --restore" from a command prompt in the
+          game folder.
+
+          The patcher also adds cnc-ddraw (MIT, see cnc-ddraw-LICENSE.txt) for a sharp
+          fullscreen picture, unless the game folder already has a ddraw.dll.
+          EOF
+          sed -i 's/^          //' "$pkg/README.txt"
+          (cd "$out" && 7z a -tzip "FeedingFrenzyPatches-v$v.zip" "FeedingFrenzyPatches-v$v" > /dev/null)
+          (cd "$out" && sha256sum "FeedingFrenzyPatches-v$v.exe" "FeedingFrenzyPatches-v$v.zip" > SHA256SUMS.txt)
+          ls -la "$out"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/FeedingFrenzyPatches-v$v.exe" \
+            "dist/FeedingFrenzyPatches-v$v.zip" \
+            "dist/SHA256SUMS.txt" \
+            --title "Feeding Frenzy patches $v" \
+            --notes-file notes.md

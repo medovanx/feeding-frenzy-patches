@@ -82,6 +82,7 @@ dependencies = [
  "image",
  "regex",
  "saf",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

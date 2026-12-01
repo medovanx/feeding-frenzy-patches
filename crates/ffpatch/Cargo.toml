@@ -22,3 +22,7 @@ test = false
 saf.workspace = true
 image.workspace = true
 regex.workspace = true
+
+[dependencies.windows-sys]
+workspace = true
+features = ["Win32_System_Console"]

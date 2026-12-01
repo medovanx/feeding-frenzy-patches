@@ -1,0 +1,43 @@
+# Every push and pull request: format, lint, unit tests and a release build.
+# (The game tests in fftest need the game itself, so they run on a PC with it.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (stable, 32-bit Windows target)
+        run: |
+          rustup toolchain install stable --profile minimal --target i686-pc-windows-msvc --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --release --workspace -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --release
+
+      - name: Build the patcher with ffmod.dll inside
+        shell: bash
+        run: |
+          cargo build --release -p ffmod
+          FFPATCH_EMBED_DLL=target/i686-pc-windows-msvc/release/ffmod.dll cargo build --release -p ffpatch -p fftest
