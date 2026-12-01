@@ -44,7 +44,7 @@ Everyone installs the patch. On the Online screen (the **Online** bubble on the 
 2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5). Click a room to join it.
 3. In the room everyone sees who is in it, each with their fish. Players click **Ready** when they are set (**Cancel** takes it back); the host sees who is.
 4. The host clicks **Go** under **New Game** or **Time Attack**, and everyone's game starts it.
-5. On a stage's start screen, the first player to click **Continue** starts it for everyone waiting on that same stage's start screen.
+5. On a stage's start screen, the first player to click **Continue** starts it for everyone waiting on that same stage's start screen. A line under Continue shows who is waiting there and who is still racing.
 
 **Saved races.** Every player's game remembers where they got to in their last online race: the stage, and their score and lives as that stage began. Next time, in any room, the host's room shows a third choice, **Saved Race**, with the stage and score it would carry on from. The host clicks **Go** under it and everyone starts the host's saved stage, each with their own saved score and lives (a player with no saved race starts that stage fresh). The save is in `ffmod.ini`, section `[race]`.
 

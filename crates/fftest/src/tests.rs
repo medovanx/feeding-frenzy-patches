@@ -726,9 +726,18 @@ pub fn chat(folder: &Path) -> bool {
     let say = "Hello from Ann, pass the shrimp";
     let mut ann = start(&dirs["Ann"], Start { env: vec![("FFMOD_SAY", say.to_string())], ..Start::new("join", "Ann") });
     let mut c = Checks::default();
+    if wait_for(|| log("Host").contains("start screen: Waiting here: You, Ann"), 60.0) {
+        sleep(0.5);
+        screenshot(host.id(), &base.join("start-screen.png"));
+    }
     c.check(
         "both stages are running",
         wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    c.check(
+        "on the start screen, each sees the other waiting there too",
+        log("Host").contains("start screen: Waiting here: You, Ann")
+            && log("Ann").contains("start screen: Waiting here: You, Host"),
     );
     c.check(
         "the message shows in the other player's game",

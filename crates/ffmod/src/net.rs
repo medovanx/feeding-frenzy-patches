@@ -62,13 +62,25 @@ pub struct FishState {
     pub sy: f32,
     pub score: i32,
     pub alive: u8,
-    pub mode: u8,  // 0 normal, 1 time attack
-    pub size: f32, // the fish's size, as the game compares fish (+0x174)
+    pub mode: u8,    // 0 normal, 1 time attack
+    pub waiting: u8, // 1: on a stage's start (or end) screen, not swimming
+    pub size: f32,   // the fish's size, as the game compares fish (+0x174)
 }
 
 impl Default for FishState {
     fn default() -> Self {
-        FishState { stage: [0; 64], x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, score: 0, alive: 0, mode: 0, size: 0.0 }
+        FishState {
+            stage: [0; 64],
+            x: 0.0,
+            y: 0.0,
+            sx: 0.0,
+            sy: 0.0,
+            score: 0,
+            alive: 0,
+            mode: 0,
+            waiting: 0,
+            size: 0.0,
+        }
     }
 }
 

@@ -213,6 +213,7 @@ struct Mod {
     say_at: u32,
     last_state: i32,
     host_paused: bool,
+    waiting_logged: String,
     was_paused: bool,
     pause_test_at: u32,
     pause_test_done: u32,
@@ -494,6 +495,36 @@ fn draw_own_bubble(dc: HDC) {
     let w = sprites::anim(&art, "swim").and_then(|s| s.first().map(|f| f.w)).unwrap_or(80) as f32 * sy.abs();
     let (sx, top) = screen_of(x, y);
     draw_bubble(dc, (sx + w / 2.0) as i32, top as i32 - 4, &said);
+}
+
+/// On a stage's start screen: who waits here with you, and who still races (Continue
+/// starts everyone waiting here).
+fn draw_waiting(dc: HDC) {
+    let here = game::stage_name();
+    let others = net::remotes();
+    let mut waiting = vec!["You".to_string()];
+    let mut racing = Vec::new();
+    for o in others.iter().filter(|o| o.age_ms < 3000) {
+        let theirs = o.state.stage_name();
+        if o.state.waiting != 0 && theirs == here {
+            waiting.push(o.name.clone());
+        } else if theirs.is_empty() {
+            racing.push(format!("{} (not in a stage)", o.name));
+        } else if theirs != here {
+            racing.push(format!("{} ({})", o.name, short_stage(&theirs)));
+        } else {
+            racing.push(o.name.clone());
+        }
+    }
+    let mut line = format!("Waiting here: {}", waiting.join(", "));
+    if !racing.is_empty() {
+        line += &format!("   -   Still racing: {}", racing.join(", "));
+    }
+    if line != st().waiting_logged {
+        log!("start screen: {line}");
+        st().waiting_logged = line.clone();
+    }
+    text(dc, INFO_FONT, 427, 446, &line, if racing.is_empty() { GREEN } else { AMBER }, 1, 255);
 }
 
 fn draw_chat(dc: HDC) {
@@ -1371,6 +1402,9 @@ fn draw_overlay(display: Obj) {
         let t = st().toast.clone();
         text(dc, HUD_FONT, 427, 226, &t, GOLD, 1, 255);
     }
+    if net::connected() && st().shown == Screen::None && !game::stage().is_null() && !st().playing {
+        draw_waiting(dc);
+    }
     if net::connected() || !st().chat.is_empty() {
         if !game::stage().is_null() {
             draw_own_bubble(dc);
@@ -1581,6 +1615,7 @@ fn send_my_state() {
         s.sy = field(p, game::SCALE_Y);
         s.alive = (s.sy.abs() > 0.01) as u8;
         s.size = field(p, 0x174);
+        s.waiting = (!st().playing) as u8;
     }
     s.score = game::score();
     net::send_state(&s);
@@ -2029,6 +2064,7 @@ fn init() {
             say_at: 0,
             last_state: -1,
             host_paused: false,
+            waiting_logged: String::new(),
             was_paused: false,
             pause_test_at: 0,
             pause_test_done: 0,
