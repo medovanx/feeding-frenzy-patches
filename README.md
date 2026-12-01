@@ -24,7 +24,8 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Racing | Done: everyone's fish in your ocean, live standings, start stages together |
 | Saved races | Done: a new room can carry on from the host's saved stage, everyone with their own score and lives |
 | Name, fish colour and species | Done: picked on the Online screen with a preview; your fish is that colour and species in your game and everyone else's |
-| One shared sea | First version: the host runs the fish and every sea shows them; eaten fish leave every sea; players eat each other |
+| One shared sea | Done: the host runs the fish and every sea shows them; eaten fish leave every sea; players eat each other |
+| Chat, pause, handover | Done: chat with speech bubbles, the host's pause holds everyone, the room outlives its host |
 
 ## Install
 1. Download `FeedingFrenzyPatches-vX.Y.Z.exe` from the latest [release](../../releases/latest).
@@ -41,7 +42,7 @@ The patcher also adds [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT;
 Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), click a colour for your fish (the first keeps it as the game draws it), and pick its species with the arrows beside the fish: the stage's own fish, or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, Spike and Max). Your fish swims there as the others will see it. Then:
 
 1. One player clicks **Online** on the main menu, then **Create**. That opens their room. Windows may ask whether Feeding Frenzy may use the network: allow it (private networks are enough).
-2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5). Click a room to join it.
+2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5); a room of another patch version shows as "other version" and cannot be joined, so update to the same release. Click a room to join it.
 3. In the room everyone sees who is in it, each with their fish. Players click **Ready** when they are set (**Cancel** takes it back); the host sees who is.
 4. The host clicks **Go** under **New Game** or **Time Attack**, and everyone's game starts it.
 5. On a stage's start screen, the first player to click **Continue** starts it for everyone waiting on that same stage's start screen. A line under Continue shows who is waiting there and who is still racing.
@@ -77,8 +78,11 @@ Trying it on two PCs for the first time? [docs/two-pc-test.md](docs/two-pc-test.
 - `sea` races two games and checks their seas have the same fish, and that a fish one player eats leaves the other's sea.
 - `bite` has a bigger fish swim onto another player's and checks the other player loses a life and the eater gets the points.
 - `chase` leaves the other player still and checks the host's fish flee them (as the game's rules say shrimp flee players).
-- `chat` has a player type a message mid-race and checks it shows in both games.
-- `pause` checks the host's pause pauses the other player, and the host's resume resumes them.
+- `chat` has a player type a message mid-race and checks it shows in both games, and that one dropped with Esc goes nowhere.
+- `pause` checks the host's pause pauses the other player, that their Resume waits for the host, and the host's resume resumes them.
+- `latejoin` has a player join a room mid-race and checks they are sent to the host's stage and join the shared sea.
+- `blip` drops a player's connection while the host stays and checks they rejoin the same room (no takeover).
+- `version` checks a room of another version shows as "other version" and is not joined.
 - `install` patches and restores a scratch copy of the game folder, and checks that cnc-ddraw is added when the game has none, a player's own is kept, and `--restore` puts everything back.
 - `all` runs them all.
 

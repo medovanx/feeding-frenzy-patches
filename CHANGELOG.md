@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+- A player whose connection drops for a moment while the host is still there joins the same room again, instead of taking it over and splitting the room.
+- The rooms list shows rooms of another patch version as "other version", with a line under the rows saying to update; they are not joined.
+- `fftest blip` and `fftest version` check those; `fftest pause` also checks a player's Resume waits for the host, and `fftest chat` that a message dropped with Esc goes nowhere.
+- The DLL's code is split into modules (body, chat, screens, race, bites, pause, autopilot); nothing changes in the game.
+
 ## 0.15.0
 - The room outlives its host: when the host leaves (or their game or PC goes), the player who joined first takes over as host and the others join them by themselves, within about two seconds. A race goes on: the new host's game runs the shared sea.
 - The player list carries each player's address for that (rooms of 0.14 and older no longer show up).
