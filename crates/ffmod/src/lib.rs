@@ -206,6 +206,12 @@ struct Mod {
     body: Body,
     sea: sea::Sea,
     bitten: BTreeMap<i32, u32>, // when each player was last bitten by us
+    chat: Vec<ChatLine>,
+    chat_typing: bool,
+    chat_draft: String,
+    hwnd: isize, // this game's window
+    say_at: u32,
+    said: bool,
     orig_wnd_proc: isize,
     wnd_unicode: bool,
     running_remote: bool, // an action another player asked for is being run
@@ -368,7 +374,155 @@ fn type_char(c: u32) {
     }
 }
 
+// ---- chat -----------------------------------------------------------------------------
+
+// In a room, T starts a message (in the room or racing); Enter sends it to everyone, Esc
+// drops it. Messages show at the bottom left for a few seconds, in the sender's colour.
+const CHAT_MAX: usize = 60;
+const CHAT_SHOW_MS: u32 = 8000;
+const CHAT_LINES: usize = 5;
+const CHAT_BOTTOM: i32 = 410; // the newest line
+
+struct ChatLine {
+    id: i32, // who said it
+    name: String,
+    color: i32,
+    text: String,
+    at: u32,
+}
+
+fn chat_key(c: u32) {
+    match c {
+        8 => {
+            st().chat_draft.pop();
+        }
+        13 => {
+            let text = st().chat_draft.trim().to_string();
+            st().chat_typing = false;
+            st().chat_draft.clear();
+            if !text.is_empty() {
+                net::send_action(&format!("chat|{}|{text}", net::my_id()));
+                let (name, color) = (st().name.clone(), st().color);
+                add_chat(net::my_id(), name, color, text);
+            }
+        }
+        27 => {
+            st().chat_typing = false;
+            st().chat_draft.clear();
+        }
+        32..127 if st().chat_draft.len() < CHAT_MAX && !(c == 32 && st().chat_draft.is_empty()) => {
+            st().chat_draft.push(c as u8 as char)
+        }
+        _ => {}
+    }
+}
+
+fn add_chat(id: i32, name: String, color: i32, text: String) {
+    log!("chat: {name}: {text}");
+    let lines = &mut st().chat;
+    lines.push(ChatLine { id, name, color, text, at: now() });
+    if lines.len() > CHAT_LINES {
+        lines.remove(0);
+    }
+}
+
+/// Someone else's message ("chat|id|text").
+fn chat_from(rest: &str) {
+    let Some((id, text)) = rest.split_once('|') else { return };
+    let Ok(id) = id.parse::<i32>() else { return };
+    if id == net::my_id() {
+        return;
+    }
+    let p = net::roster().into_iter().find(|p| p.id == id);
+    let (name, color) = p.map_or(("?".to_string(), 0), |p| (p.name, p.color));
+    let text: String = text.chars().filter(|c| (' '..='~').contains(c)).take(CHAT_MAX).collect();
+    add_chat(id, name, color, text);
+}
+
+/// What a player said last, while it shows.
+fn said_by(id: i32) -> Option<String> {
+    let t = now();
+    st().chat.iter().rev().find(|l| l.id == id && t.wrapping_sub(l.at) < CHAT_SHOW_MS).map(|l| l.text.clone())
+}
+
+/// A speech bubble: a white rounded box with the text, its tail pointing down at (cx, bottom).
+fn draw_bubble(dc: HDC, cx: i32, bottom: i32, said: &str) {
+    let Some(f) = sprites::font(INFO_FONT) else { return };
+    let w = sprites::text_width(f, said) + 18;
+    let h = f.height + 12;
+    // On screen, and below the score bar.
+    let (left, top) = ((cx - w / 2).clamp(4, 850 - w), (bottom - 8 - h).max(86));
+    let bottom = bottom.max(top + h + 8);
+    // SAFETY: plain GDI on the back surface's DC.
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 2, rgb(40, 60, 110));
+        let brush = CreateSolidBrush(rgb(255, 255, 250));
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, brush);
+        RoundRect(dc, left, top, left + w, top + h, 14, 14);
+        let tail =
+            [POINT { x: cx - 6, y: top + h - 1 }, POINT { x: cx + 6, y: top + h - 1 }, POINT { x: cx, y: bottom }];
+        Polygon(dc, tail.as_ptr(), 3);
+        // Over the tail's top edge, so the box and the tail are one shape.
+        let fill = RECT { left: cx - 5, top: top + h - 3, right: cx + 5, bottom: top + h };
+        FillRect(dc, &fill, brush);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+    text(dc, INFO_FONT, left + 9, top + 5, said, rgb(30, 40, 70), 0, 255);
+}
+
+/// Your own message, over your fish.
+fn draw_own_bubble(dc: HDC) {
+    let Some(said) = said_by(net::my_id()) else { return };
+    let (p, stage) = (game::player(), game::stage());
+    if p.is_null() || stage.is_null() {
+        return;
+    }
+    let layer: Obj = field(stage, game::STAGE_LAYER);
+    let (ox, oy) =
+        if layer.is_null() { (0.0, 0.0) } else { (field::<f32>(layer, game::POS_X), field::<f32>(layer, game::POS_Y)) };
+    let (x, y, sy): (f32, f32, f32) = (field(p, game::POS_X), field(p, game::POS_Y), field(p, game::SCALE_Y));
+    let art = species_art(if net::connected() { st().species } else { 0 }, &game::stage_name());
+    let half = sprites::anim(&art, "swim").and_then(|s| s.first().map(|f| f.h)).unwrap_or(80) as f32 * sy.abs() / 2.0;
+    draw_bubble(dc, (x + ox) as i32, (y + oy - half) as i32 - 4, &said);
+}
+
+fn draw_chat(dc: HDC) {
+    let t = now();
+    st().chat.retain(|l| t.wrapping_sub(l.at) < CHAT_SHOW_MS);
+    let typing = st().chat_typing;
+    // Above the game's own "Press 'P' to pause" at the bottom left.
+    let mut y = CHAT_BOTTOM - if typing { 22 } else { 0 };
+    for l in st().chat.iter().rev() {
+        let name = format!("{}: ", l.name);
+        text(dc, INFO_FONT, 12, y, &name, name_color(l.color), 0, 255);
+        let w = sprites::font(INFO_FONT).map_or(0, |f| sprites::text_width(f, &name));
+        text(dc, INFO_FONT, 12 + w, y, &l.text, WHITE, 0, 255);
+        y -= 20;
+    }
+    if typing {
+        let caret = if (t / 500).is_multiple_of(2) { "_" } else { "" };
+        text(dc, INFO_FONT, 12, CHAT_BOTTOM, &format!("Say: {}{caret}", st().chat_draft), GOLD, 0, 255);
+    }
+}
+
 unsafe extern "system" fn key_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if st().chat_typing {
+        if m == WM_CHAR {
+            chat_key(wp as u32);
+            return 0;
+        }
+        if m == WM_KEYDOWN || m == WM_KEYUP {
+            return 0; // the game does not see keys meant for the message
+        }
+    } else if !st().editing && net::connected() && m == WM_CHAR && (wp == 't' as usize || wp == 'T' as usize) {
+        st().chat_typing = true;
+        st().chat_draft.clear();
+        return 0;
+    }
     if st().editing {
         if m == WM_CHAR {
             type_char(wp as u32);
@@ -403,6 +557,7 @@ fn wrap_window() {
     // SAFETY: plain Win32 calls; the window belongs to this thread.
     unsafe {
         EnumThreadWindows(GetCurrentThreadId(), Some(first_window), &mut found as *mut _ as LPARAM);
+        st().hwnd = found as isize;
         if found.is_null() {
             return;
         }
@@ -674,6 +829,10 @@ fn follow_late() {
 }
 
 fn run_action(action: &str) {
+    if let Some(rest) = action.strip_prefix("chat|") {
+        chat_from(rest);
+        return;
+    }
     if let Some(rest) = action.strip_prefix("ateplayer|") {
         let mut it = rest.split('|').map(|v| v.parse::<i32>());
         if let (Some(Ok(eater)), Some(Ok(victim))) = (it.next(), it.next())
@@ -823,6 +982,9 @@ fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
     }
     sprites::draw_frame(dc, &fr, r.sx < 0.0, cx, cy, w, h, 170);
     text(dc, INFO_FONT, cx, cy - h / 2 - 20, &rf.name, name_color(rf.color), 1, 255);
+    if let Some(said) = said_by(rf.id) {
+        draw_bubble(dc, cx, cy - h / 2 - 22, &said);
+    }
     if first {
         log!(
             "drawing {}'s fish ({} at {:.0},{:.0}, colour {}, species {})",
@@ -1128,6 +1290,12 @@ fn draw_overlay(display: Obj) {
         let t = st().toast.clone();
         text(dc, HUD_FONT, 427, 226, &t, GOLD, 1, 255);
     }
+    if net::connected() || !st().chat.is_empty() {
+        if !game::stage().is_null() {
+            draw_own_bubble(dc);
+        }
+        draw_chat(dc);
+    }
     // SAFETY: IDirectDrawSurface::ReleaseDC (vtable +0x68).
     unsafe { std::mem::transmute::<usize, ReleaseDcFn>(game::virtual_fn(surf, 0x68))(surf, dc) };
 }
@@ -1324,10 +1492,9 @@ fn watch_room() {
 }
 
 fn post_key(c: u8) {
-    let title = CString::new("Feeding Frenzy").unwrap();
     // SAFETY: plain Win32 calls.
     unsafe {
-        let w = FindWindowA(std::ptr::null(), title.as_ptr() as _);
+        let w = st().hwnd as HWND;
         PostMessageA(w, WM_KEYDOWN, c.to_ascii_uppercase() as WPARAM, 0);
         PostMessageA(w, WM_CHAR, c as WPARAM, 0);
         PostMessageA(w, WM_KEYUP, c.to_ascii_uppercase() as WPARAM, 0);
@@ -1358,6 +1525,29 @@ fn tour() {
 
 /// FFMOD_AUTO=name: open Online, click the name box, type FFMOD_TYPE (as key presses to
 /// the game's window), press Enter, pick colour FFMOD_PICK (fftest name).
+/// FFMOD_SAY (fftest): once the stage runs, press T, type the message and Enter.
+fn auto_say() {
+    let Ok(say) = std::env::var("FFMOD_SAY") else { return };
+    if !st().playing || st().said {
+        return;
+    }
+    // A few seconds into the race (the fish are in by then).
+    if st().say_at == 0 {
+        st().say_at = now();
+    }
+    if now().wrapping_sub(st().say_at) < 4000 {
+        return;
+    }
+    st().said = true;
+    // SAFETY: plain Win32 calls.
+    unsafe {
+        let w = st().hwnd as HWND;
+        for c in saf::to_latin1(&(String::from("t") + &say + "\r")) {
+            PostMessageA(w, WM_CHAR, c as WPARAM, 0);
+        }
+    }
+}
+
 fn auto_name() {
     let t = now().wrapping_sub(st().first_frame);
     let step = st().step;
@@ -1369,10 +1559,9 @@ fn auto_name() {
         st().typing = "\u{8}".repeat(32) + &std::env::var("FFMOD_TYPE").unwrap_or_default() + "\r"; // clear the old name first
         st().step = 2;
     } else if step == 2 && t > 6000 {
-        let title = CString::new("Feeding Frenzy").unwrap();
         // SAFETY: plain Win32 calls.
         unsafe {
-            let w = FindWindowA(std::ptr::null(), title.as_ptr() as _);
+            let w = st().hwnd as HWND;
             for c in saf::to_latin1(&st().typing.clone()) {
                 PostMessageA(w, WM_CHAR, c as WPARAM, 0);
             }
@@ -1450,6 +1639,7 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
     }
     follow_late();
     auto_pilot();
+    auto_say();
     if net::connected() {
         send_my_state();
     }
@@ -1622,6 +1812,12 @@ fn init() {
             body: Body::default(),
             sea: sea::Sea::default(),
             bitten: BTreeMap::new(),
+            chat: Vec::new(),
+            chat_typing: false,
+            chat_draft: String::new(),
+            hwnd: 0,
+            say_at: 0,
+            said: false,
             orig_wnd_proc: 0,
             wnd_unicode: false,
             running_remote: false,

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
+- Chat: press T in a room (in the room or racing), type, Enter: the message shows for everyone at the bottom left, in the sender's colour, and in a speech bubble over the sender's fish. Esc drops it; the game does not see the keys meanwhile.
+- `fftest chat` checks a message typed mid-race shows in both games.
 - The host's log names each fish reacting to a player, with its distance; `fftest chase` checks the host's fish flee a still player.
 - `docs/two-pc-test.md`: a checklist for trying online play on two PCs.
 

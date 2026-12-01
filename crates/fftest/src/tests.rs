@@ -649,6 +649,7 @@ pub fn bite(folder: &Path) -> bool {
                 == log("Ann").lines().filter(|l| l.contains("eaten by Host") && !l.contains("(no:")).count(),
     );
     sleep(1.0);
+    sleep(1.0);
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));
     kill(&mut host);
@@ -689,6 +690,46 @@ pub fn chase(folder: &Path) -> bool {
     };
     c.check("the host's fish flee the other player, as they flee the host", wait_for(fleeing, 60.0));
     sleep(1.0);
+    screenshot(host.id(), &base.join("host.png"));
+    screenshot(ann.id(), &base.join("ann.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
+/// Chat: once racing, Ann presses T, types a message and Enter (as key presses); it shows
+/// in the host's game, in her name, and the typing does not reach her game.
+pub fn chat(folder: &Path) -> bool {
+    let base = temp("ffmod-chat");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start::new("host", "Host"));
+    sleep(3.0);
+    let say = "Hello from Ann, pass the shrimp";
+    let mut ann = start(&dirs["Ann"], Start { env: vec![("FFMOD_SAY", say.to_string())], ..Start::new("join", "Ann") });
+    let mut c = Checks::default();
+    c.check(
+        "both stages are running",
+        wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    c.check(
+        "the message shows in the other player's game",
+        wait_for(|| log("Host").contains(&format!("chat: Ann: {say}")), 15.0),
+    );
+    c.check("and in the sender's own", log("Ann").contains(&format!("chat: Ann: {say}")));
+    let after = log("Ann");
+    let typed = after.rsplit("playing: ").next().unwrap_or("");
+    c.check(
+        "typing it set off nothing in the sender's game",
+        !typed.lines().any(|l| l.contains("action:") && !l.contains("chat")),
+    );
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));
     kill(&mut host);
