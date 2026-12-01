@@ -45,8 +45,12 @@ def black_sides(png: str) -> bool:
 
     im = Image.open(png).convert("L")
     w, h = im.size
-    band = [im.getpixel((x, y)) for x in (2, w - 3) for y in range(h // 4, h - 60, 8)]
-    return sum(1 for v in band if v < 8) > len(band) * 0.6
+    # Black bars are pure black; a dark backdrop (DeepSea) is not. Look at each side.
+    for x in (2, w - 3):
+        band = [im.getpixel((x, y)) for y in range(h // 4, h - 60, 8)]
+        if sum(1 for v in band if v <= 1) > len(band) * 0.9:
+            return True
+    return False
 
 
 def main(folder: str) -> int:
