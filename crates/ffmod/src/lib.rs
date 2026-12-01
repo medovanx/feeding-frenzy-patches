@@ -214,7 +214,8 @@ struct Mod {
     last_state: i32,
     host_paused: bool,
     late_at: u32,
-    in_race: Vec<i32>, // the host's side: players who are in the race (or were sent to it)
+    rejoin: Option<(net::Room, u32, u32)>, // the new host's room, when last tried, tries
+    in_race: Vec<i32>,                     // the host's side: players who are in the race (or were sent to it)
     waiting_logged: String,
     was_paused: bool,
     pause_test_at: u32,
@@ -1690,13 +1691,50 @@ fn watch_stage() {
 
 /// The room changed: someone joined or left, or the host closed it.
 fn watch_room() {
+    // The host is gone: take over the room, or join whoever does.
+    match net::take_migration() {
+        Some(net::Migration::Host) => {
+            log!("taking over the room as its host");
+            net::host_start(&st().name.clone(), st().color, st().species);
+            if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady) {
+                st().ready = false;
+                show_online_home();
+            }
+        }
+        Some(net::Migration::Join(room)) => {
+            log!("joining {} (the new host) at {}", room.name, room.address);
+            st().rejoin = Some((room, now(), 0));
+        }
+        None => {}
+    }
+    // Rejoining: a moment for the new host to open the room, then a few tries.
+    if let Some((room, at, tries)) = st().rejoin.clone()
+        && now().wrapping_sub(at) > 1500
+        && !matches!(net::role(), net::Role::Guest)
+    {
+        if tries >= 6 {
+            log!("could not join {}", room.name);
+            st().rejoin = None;
+        } else {
+            st().rejoin = Some((room.clone(), now(), tries + 1));
+            st().ready = false;
+            net::join_room(&room);
+        }
+    }
+    if net::connected() && net::role() == net::Role::Guest && st().rejoin.is_some() {
+        log!("back in a room: {}", net::status());
+        st().rejoin = None;
+        if matches!(st().shown, Screen::LobbyReady) {
+            show_screen(Screen::LobbyGuest);
+        }
+    }
     while let Some(e) = net::pop_event() {
         if st().shown == Screen::None {
             toast(&e); // a lobby shows its players already
         }
     }
     let in_room = matches!(net::role(), net::Role::Host | net::Role::Guest);
-    if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady) && !in_room {
+    if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady) && !in_room && st().rejoin.is_none() {
         st().ready = false;
         show_screen(Screen::Online);
     }
@@ -2113,6 +2151,7 @@ fn init() {
             host_paused: false,
             in_race: Vec::new(),
             late_at: 0,
+            rejoin: None,
             waiting_logged: String::new(),
             was_paused: false,
             pause_test_at: 0,

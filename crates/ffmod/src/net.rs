@@ -1,6 +1,6 @@
 //! Online rooms for up to five players: one hosts a room, the others find it and join.
 //!
-//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN7?", sent to
+//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN8?", sent to
 //! every network's broadcast address, to this PC and to the address in ffmod.ini); every
 //! open room answers with its name, port, player count and whether it is racing.
 //!
@@ -25,11 +25,12 @@ pub const SPECIES: i32 = 8; // fish species: 0 is the stage's own fish, 1-7 a pl
 
 const UDP_PORT: u16 = 47321;
 const TCP_PORT: u16 = 47322;
-// Version 7: rooms start their race themselves and players can take back Ready (6 sent each
+// Version 8: the player list carries addresses, so the room outlives its host. 7: rooms start
+// their race themselves and players can take back Ready (6 sent each
 // fish's size, 5 shared the sea, 4 added species, 3 colours); older games do not see these
 // rooms (and the other way round).
-const QUERY: &[u8] = b"FFLAN7?";
-const MAGIC: &str = "FFLAN7";
+const QUERY: &[u8] = b"FFLAN8?";
+const MAGIC: &str = "FFLAN8";
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
@@ -133,6 +134,18 @@ pub struct Player {
     pub ready: bool,
     pub color: i32,
     pub species: i32,
+    pub address: String, // as the host reaches them (empty for the host): who takes over if it goes
+}
+
+/// When the host is gone: take over the room, or join whoever does.
+pub enum Migration {
+    Host,
+    Join(Room),
+}
+
+/// What to do now that the host is gone (once).
+pub fn take_migration() -> Option<Migration> {
+    shared().migration.take()
 }
 
 #[derive(Clone)]
@@ -161,7 +174,8 @@ struct Shared {
     actions: VecDeque<String>,
     events: VecDeque<String>,
     remotes: BTreeMap<i32, (FishState, Instant)>,
-    sea: Option<Vec<u8>>, // the host's sea, as last received
+    sea: Option<Vec<u8>>,         // the host's sea, as last received
+    migration: Option<Migration>, // the host is gone: what this game does now
     rooms: Vec<SeenRoom>,
 }
 
@@ -176,6 +190,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     events: VecDeque::new(),
     remotes: BTreeMap::new(),
     sea: None,
+    migration: None,
     rooms: Vec::new(),
 });
 
@@ -200,6 +215,7 @@ struct Client {
     ready: bool,
     color: i32,
     species: i32,
+    address: String, // where it connected from
     out: TcpStream,
 }
 
@@ -343,7 +359,10 @@ fn encode_roster(r: &[Player]) -> Vec<u8> {
     let mut out = vec![r.len() as u8];
     for p in r {
         let name = saf::to_latin1(&p.name);
-        out.extend_from_slice(&[p.id as u8, p.ready as u8, p.color as u8, p.species as u8, name.len() as u8]);
+        out.extend_from_slice(&[p.id as u8, p.ready as u8, p.color as u8, p.species as u8]);
+        let ip: Ipv4Addr = p.address.parse().unwrap_or(Ipv4Addr::UNSPECIFIED);
+        out.extend_from_slice(&ip.octets());
+        out.push(name.len() as u8);
         out.extend_from_slice(&name);
     }
     out
@@ -353,15 +372,17 @@ fn decode_roster(b: &[u8]) -> Vec<Player> {
     let mut r = Vec::new();
     let Some(&n) = b.first() else { return r };
     let mut i = 1;
-    while r.len() < n as usize && i + 5 <= b.len() {
-        let len = b[i + 4] as usize;
+    while r.len() < n as usize && i + 9 <= b.len() {
+        let len = b[i + 8] as usize;
         let (id, ready, color, species) =
             (b[i] as i32, b[i + 1] != 0, b[i + 2] as i32 % COLORS, b[i + 3] as i32 % SPECIES);
-        i += 5;
+        let ip = Ipv4Addr::new(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
+        let address = if ip.is_unspecified() { String::new() } else { ip.to_string() };
+        i += 9;
         if i + len > b.len() {
             break;
         }
-        r.push(Player { id, name: saf::latin1(&b[i..i + len]), ready, color, species });
+        r.push(Player { id, name: saf::latin1(&b[i..i + len]), ready, color, species, address });
         i += len;
     }
     r
@@ -383,11 +404,18 @@ fn publish_roster() {
         (g.my_name.clone(), g.my_color, g.my_species)
     };
     let mut clients = CLIENTS.lock().unwrap();
-    let mut r = vec![Player { id: 0, name, ready: true, color, species }];
+    let mut r = vec![Player { id: 0, name, ready: true, color, species, address: String::new() }];
     let mut others: Vec<Player> = clients
         .values()
         .filter(|c| c.id >= 0)
-        .map(|c| Player { id: c.id, name: c.name.clone(), ready: c.ready, color: c.color, species: c.species })
+        .map(|c| Player {
+            id: c.id,
+            name: c.name.clone(),
+            ready: c.ready,
+            color: c.color,
+            species: c.species,
+            address: c.address.clone(),
+        })
         .collect();
     others.sort_by_key(|p| p.id);
     r.extend(others);
@@ -546,7 +574,11 @@ fn host_thread() {
     let mut next_key = 0u64;
     let mut buf = [0u8; 512];
     while !STOP.load(Ordering::SeqCst) {
-        while let Ok((s, _)) = listener.accept() {
+        while let Ok((s, from)) = listener.accept() {
+            let address = match from.ip() {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                _ => String::new(),
+            };
             let _ = s.set_nonblocking(false);
             let _ = s.set_nodelay(true);
             let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
@@ -556,7 +588,10 @@ fn host_thread() {
                 continue;
             }
             next_key += 1;
-            clients.insert(next_key, Client { id: -1, name: String::new(), ready: false, color: 0, species: 0, out });
+            clients.insert(
+                next_key,
+                Client { id: -1, name: String::new(), ready: false, color: 0, species: 0, address, out },
+            );
             let key = next_key;
             readers.push(std::thread::spawn(move || client_reader(key, s)));
         }
@@ -689,6 +724,7 @@ fn guest_thread(room: Room) {
     }
     let was_in = CONNECTED.load(Ordering::SeqCst);
     let host = host_name();
+    let last_roster = roster();
     CONNECTED.store(false, Ordering::SeqCst);
     *TO_HOST.lock().unwrap() = None;
     let _ = s.shutdown(Shutdown::Both);
@@ -698,6 +734,39 @@ fn guest_thread(room: Room) {
         g.roster.clear();
     }
     let stopping = STOP.load(Ordering::SeqCst);
+    // The host is gone (it left, or its game or PC did): the player who joined first takes
+    // over, and the others join them.
+    if !stopping && !rejected && was_in {
+        let me = MY_ID.load(Ordering::SeqCst);
+        if let Some(next) = last_roster.iter().filter(|p| p.id != 0).min_by_key(|p| p.id) {
+            let m = if next.id == me {
+                Migration::Host
+            } else {
+                Migration::Join(Room {
+                    name: format!("{}'s room", next.name),
+                    address: if next.address.is_empty() || next.address == "127.0.0.1" {
+                        room.address.clone()
+                    } else {
+                        next.address.clone()
+                    },
+                    port: TCP_PORT,
+                    players: 0,
+                    max: MAX_PLAYERS as i32,
+                    racing: false,
+                })
+            };
+            let line = if next.id == me {
+                format!("{host} left: you take over the room")
+            } else {
+                format!("{host} left: {} takes over the room", next.name)
+            };
+            set_status(&line);
+            event(&line);
+            shared().migration = Some(m);
+            set_role(Role::None);
+            return;
+        }
+    }
     if !stopping && !rejected {
         let why = if was_in {
             if host.is_empty() { "The room was closed".to_string() } else { format!("{host} closed the room") }

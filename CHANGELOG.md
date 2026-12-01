@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.0
+- The room outlives its host: when the host leaves (or their game or PC goes), the player who joined first takes over as host and the others join them by themselves, within about two seconds. A race goes on: the new host's game runs the shared sea.
+- The player list carries each player's address for that (rooms of 0.14 and older no longer show up).
+- `fftest online` checks the handover: the first to have joined takes over, the others rejoin, and their seas follow the new host's.
+
 ## 0.14.1
 - Fixed: in a shared sea, a fish that another fish ate in one player's game was taken out of everyone's sea, as if that player had eaten it. Now only the fish a player's own fish eats (its eat, PlayerFish +0x160, is watched) leave the host's sea; one eaten by another fish in that game only comes back after a moment, as it is still in the host's sea.
 

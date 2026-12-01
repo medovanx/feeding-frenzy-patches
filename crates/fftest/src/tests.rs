@@ -180,9 +180,27 @@ pub fn online(folder: &Path) -> bool {
     let code = wait_exit(procs.get_mut("Host").unwrap(), 15.0);
     c.check("the host's game closes cleanly", code == Some(0));
     c.check(
-        "the players still there notice the host closed the room",
-        every(&|l| l.contains("Host closed the room"), &["Ann", "Ben", "Cat"], 15.0),
+        "the players still there see the host leave, and the first to have joined (Ann) takes over",
+        every(&|l| l.contains("Host left:"), &["Ann", "Ben", "Cat"], 15.0)
+            && wait_for(|| log("Ann").contains("taking over the room as its host"), 10.0),
     );
+    c.check(
+        "the others join the new host's room",
+        every(&|l| l.contains("back in a room: In Ann's room"), &["Ben", "Cat"], 30.0),
+    );
+    c.check(
+        "the race goes on in the new host's sea",
+        wait_for(|| log("Ann").matches("sea: sending").count() >= 1, 15.0)
+            && every(
+                &|l| {
+                    l.split_once("Host left:").is_some_and(|(_, after)| after.contains("sea: following the host's sea"))
+                },
+                &["Ben", "Cat"],
+                20.0,
+            ),
+    );
+    sleep(1.0);
+    screenshot(procs["Ben"].id(), &base.join("after-handover-ben.png"));
     println!("screenshots in {}", base.display());
     for p in procs.values_mut() {
         kill(p);

@@ -6,7 +6,7 @@
 //!   online   a full room: six windowed copies, one creating a room, four joining it from
 //!            the rooms list and a sixth told it is full; the race and the stage start
 //!            together, every game draws the others' fish in their colours, everyone sees
-//!            players leave and the host close the room
+//!            players leave, and when the host goes the first to have joined takes over
 //!   resume   two copies with saved races carry on from the host's saved stage, each with
 //!            their own score and lives
 //!   name     typing a name and picking a fish colour on the Online screen is kept
