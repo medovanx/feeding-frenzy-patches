@@ -11,7 +11,8 @@ logs and screenshots of their windows, that:
   3. the host starts a new game and the guest's game follows
   4. both enter the stage
   5. each draws the other player's fish and shows their score
-  6. the host notices when the guest closes their game
+  6. the guest sees the host's fish move when the host swims around (the mouse is moved)
+  7. the host notices when the guest closes their game
 
 Screenshots are saved next to the copies. Exit code 0 when every check passes.
 """
@@ -190,7 +191,20 @@ def main(folder: str) -> int:
               wait_for(lambda: "scores: mine" in hl() and "scores: mine" in gl(), 30))
         check("each game draws the other player's fish",
               wait_for(lambda: "drawing the other player's fish" in hl() and "drawing the other player's fish" in gl(), 30))
-        time.sleep(2)
+        # Swim the host's fish around with the mouse; the guest must see it move.
+        import math
+        hwnd = window_of(host.pid)
+        pt = W.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        before = [l for l in gl().splitlines() if "other fish at" in l]
+        t0 = time.time()
+        while time.time() - t0 < 8:
+            s = time.time() - t0
+            user32.SetCursorPos(pt.x + 427 + int(300 * math.sin(s * 1.3)), pt.y + 280 + int(120 * math.sin(s * 2.1)))
+            time.sleep(0.05)
+        after = [l.split("other fish at ")[1] for l in gl().splitlines() if "other fish at" in l][len(before):]
+        check("the guest sees the host's fish swim around", len(set(after)) >= 2)
+        time.sleep(1)
         screenshot(host.pid, os.path.join(base, "host.png"))
         screenshot(guest.pid, os.path.join(base, "guest.png"))
         print("screenshots:", os.path.join(base, "host.png"), os.path.join(base, "guest.png"))

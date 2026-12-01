@@ -235,9 +235,14 @@ void DrawGhost(HDC dc, const net::FishState& r) {
     DeleteDC(mem);
     DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, net::PeerName(), RGB(255, 236, 140), 1);
     static bool logged = false;
+    static DWORD lastLog = 0;
     if (!logged) {
         LOG("drawing the other player's fish (%s at %.0f,%.0f)", r.stage, r.x, r.y);
         logged = true;
+    }
+    if (now - lastLog > 2000) {
+        LOG("other fish at %.0f,%.0f", r.x, r.y);
+        lastLog = now;
     }
 }
 
