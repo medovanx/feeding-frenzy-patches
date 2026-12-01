@@ -9,6 +9,19 @@ use std::path::Path;
 const PLAYERS: [&str; 5] = ["Host", "Ann", "Ben", "Cat", "Dan"]; // a full room; "Eve" then finds it full
 const COLOR_NAMES: [&str; 9] = ["As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
 
+const SPECIES_NAMES: [&str; 8] = ["The stage's fish", "Angel", "Eddie", "J.D.", "Leon", "Orca", "Spike", "Max"];
+
+fn species_of(name: &str) -> i32 {
+    match name {
+        "Host" => 3, // J.D.
+        "Ann" => 0,  // the stage's own fish
+        "Ben" => 7,  // Max
+        "Cat" => 4,  // Leon
+        "Dan" => 2,  // Eddie
+        _ => 0,
+    }
+}
+
 fn colour_of(name: &str) -> i32 {
     match name {
         "Host" => 6,
@@ -46,12 +59,18 @@ pub fn online(folder: &Path) -> bool {
         "Host",
         start(
             &dirs["Host"],
-            Start { players: PLAYERS.len(), color: Some(colour_of("Host")), ..Start::new("host", "Host") },
+            Start {
+                players: PLAYERS.len(),
+                color: Some(colour_of("Host")),
+                env: vec![("FFMOD_SPECIES", species_of("Host").to_string())],
+                ..Start::new("host", "Host")
+            },
         ),
     );
     sleep(3.0);
     for n in guests {
-        procs.insert(*n, start(&dirs[n], Start { color: Some(colour_of(n)), ..Start::new("join", n) }));
+        let env = vec![("FFMOD_SPECIES", species_of(n).to_string())];
+        procs.insert(*n, start(&dirs[n], Start { color: Some(colour_of(n)), env, ..Start::new("join", n) }));
         sleep(1.0);
     }
     let shot = |procs: &BTreeMap<&str, std::process::Child>, n: &str, file: &str| {
@@ -110,17 +129,25 @@ pub fn online(folder: &Path) -> bool {
         "each game draws the other four players' fish",
         every(&|l| l.lines().filter(|x| x.contains("drawing ") && x.contains("'s fish")).count() >= 4, &PLAYERS, 30.0),
     );
-    let drawn_colour = |l: &str, other: &str| -> String {
-        let line = l.lines().find(|x| x.contains(&format!("drawing {other}'s fish"))).unwrap_or("");
-        line.rsplit_once("colour ").map(|(_, c)| c.trim_end_matches(')').to_string()).unwrap_or_default()
+    // "drawing Ann's fish (Stage 1: ... at 427,-91, colour 1, species 0)"
+    let drawn = Regex::new(r"drawing (\w+)'s fish \(.*, colour (\d+), species (\d+)\)").unwrap();
+    let drawn_as = |l: &str, other: &str| -> Option<(i32, i32)> {
+        drawn.captures_iter(l).find(|c| &c[1] == other).map(|c| (c[2].parse().unwrap(), c[3].parse().unwrap()))
+    };
+    let own = |n: &str| {
+        format!("your fish: {} {}", COLOR_NAMES[colour_of(n) as usize], SPECIES_NAMES[species_of(n) as usize])
     };
     c.check(
-        "every game draws each fish in its player's colour, and tints its own",
+        "every game draws each fish in its player's colour and species, and its own too",
         PLAYERS.iter().all(|n| {
             let l = log(n);
-            PLAYERS.iter().filter(|o| *o != n).all(|o| drawn_colour(&l, o) == colour_of(o).to_string())
-                && l.contains(&format!("your fish: {}", COLOR_NAMES[colour_of(n) as usize])) == (colour_of(n) > 0)
+            PLAYERS.iter().filter(|o| *o != n).all(|o| drawn_as(&l, o) == Some((colour_of(o), species_of(o))))
+                && l.contains(&own(n)) == (colour_of(n) > 0 || species_of(n) > 0)
         }),
+    );
+    c.check(
+        "a player with another species gets its body (mouth, hit box and eating) too",
+        PLAYERS.iter().all(|n| log(n).contains("your fish's body:") == (species_of(n) > 0)),
     );
 
     // Swim the host's fish around with the mouse; the others must see it move.
@@ -255,7 +282,7 @@ pub fn resume(folder: &Path) -> bool {
     !c.failed()
 }
 
-/// Change the online name and fish colour on the Online screen.
+/// Change the online name, fish colour and species on the Online screen.
 pub fn name(folder: &Path) -> bool {
     const NAME: &str = "Captain Fin";
     const PICK: i32 = 7;
@@ -268,7 +295,14 @@ pub fn name(folder: &Path) -> bool {
     // No FFMOD_NAME: the name comes from ffmod.ini.
     let mut p = start(
         &d,
-        Start { env: vec![("FFMOD_TYPE", NAME.into()), ("FFMOD_PICK", PICK.to_string())], ..Start::new("name", "") },
+        Start {
+            env: vec![
+                ("FFMOD_TYPE", NAME.into()),
+                ("FFMOD_PICK", PICK.to_string()),
+                ("FFMOD_PICK_SPECIES", "4".into()),
+            ],
+            ..Start::new("name", "")
+        },
     );
     c.check(
         "the game starts with the saved name",
@@ -281,15 +315,17 @@ pub fn name(folder: &Path) -> bool {
             && read_log(&d).contains(&format!("color: {PICK} (Purple)")),
     );
     c.check(
-        "the Online screen shows your fish in the colour picked",
-        wait_for(|| read_log(&d).contains("preview: Purple fish"), 10.0),
+        "the Online screen shows your fish in the colour and species picked (Leon: four clicks on the arrow)",
+        wait_for(|| read_log(&d).contains("preview: Purple Leon fish"), 10.0),
     );
     sleep(1.0);
     screenshot(p.id(), &base.join("online.png"));
     let ini = std::fs::read_to_string(d.join("ffmod.ini")).unwrap_or_default();
     c.check(
-        "ffmod.ini has the new name and colour",
-        ini.lines().any(|l| l == format!("name={NAME}")) && ini.lines().any(|l| l == format!("color={PICK}")),
+        "ffmod.ini has the new name, colour and species",
+        ini.lines().any(|l| l == format!("name={NAME}"))
+            && ini.lines().any(|l| l == format!("color={PICK}"))
+            && ini.lines().any(|l| l == "species=4"),
     );
     let l = read_log(&d);
     let between = l
@@ -302,7 +338,7 @@ pub fn name(folder: &Path) -> bool {
     let mut p = start(&d, Start::new("none", ""));
     c.check(
         "a restarted game reads them back",
-        wait_for(|| read_log(&d).contains(&format!("ffmod loaded: name={NAME} color={PICK}")), 30.0),
+        wait_for(|| read_log(&d).contains(&format!("ffmod loaded: name={NAME} color={PICK} species=4")), 30.0),
     );
     kill(&mut p);
     println!("screenshot in {}", base.display());
@@ -472,5 +508,30 @@ pub fn install(folder: &Path) -> bool {
             && std::fs::read_to_string(d.join("ddraw.ini")).is_ok_and(|t| t.contains("fullscreen=false")),
     );
     let _ = std::fs::remove_dir_all(&base);
+    !c.failed()
+}
+
+/// Play a stage as every species a player can pick: the game builds the fish with that
+/// species' art and body, plays on, and the fish is drawn (screenshots in %TEMP%).
+pub fn species(folder: &Path) -> bool {
+    let base = temp("ffmod-species");
+    close_leftovers(&base);
+    let mut c = Checks::default();
+    for (i, name) in SPECIES_NAMES.iter().enumerate().skip(1) {
+        let d = base.join(format!("species{i}"));
+        make_copy(folder, &d, 0, 40);
+        let env = vec![("FFMOD_SPECIES", i.to_string())];
+        let mut p = start(&d, Start { players: 1, color: Some(0), env, ..Start::new("host", "Solo") });
+        let log = || read_log(&d);
+        let built =
+            wait_for(|| log().contains("playing: "), 50.0) && log().contains(&format!("your fish: As drawn {name}"));
+        let body = log().contains("your fish's body:");
+        sleep(5.0); // play on for a while with that body
+        let alive = p.try_wait().ok().flatten().is_none();
+        screenshot(p.id(), &base.join(format!("{i}-{}.png", name.replace('.', ""))));
+        c.check(&format!("a stage plays with {name} as your fish"), built && body && alive);
+        kill(&mut p);
+    }
+    println!("screenshots in {}", base.display());
     !c.failed()
 }

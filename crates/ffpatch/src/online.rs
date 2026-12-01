@@ -54,6 +54,12 @@ pub const COLORS: [Option<[u8; 3]>; 9] = [
     Some([165, 95, 240]),
     Some([255, 110, 190]),
 ];
+// The species arrows either side of the fish preview (the DLL draws the fish at 379, 146
+// and the species' name under it).
+pub const ARROW: u32 = 30;
+pub const ARROW_PREV_X: i32 = 322 - ARROW as i32 / 2;
+pub const ARROW_NEXT_X: i32 = 436 - ARROW as i32 / 2;
+pub const ARROW_Y: i32 = 146 - ARROW as i32 / 2;
 pub const SWATCH_X: i32 = (457 - (COLORS.len() as i32 * SWATCH_STEP - (SWATCH_STEP - SWATCH as i32))) / 2;
 
 fn button(img: &str, x: i32, y: i32, action: &str) -> String {
@@ -135,6 +141,8 @@ pub fn screens() -> Vec<(&'static str, String)> {
                     + &label(NAME_X - 12, NAME_Y + 9, "Name")
                     + &button("onlineName", NAME_X, NAME_Y, "onlineName")
                     + &swatches
+                    + &button("onlineSpeciesPrev", ARROW_PREV_X, ARROW_Y, "onlineSpeciesPrev")
+                    + &button("onlineSpeciesNext", ARROW_NEXT_X, ARROW_Y, "onlineSpeciesNext")
                     + &back("onlineBack")),
             ),
         ),
@@ -237,6 +245,38 @@ fn swatch(color: Option<[u8; 3]>, lit: bool) -> RgbaImage {
     imageops::resize(&im, SWATCH, SWATCH, imageops::FilterType::Lanczos3)
 }
 
+/// A round see-through button with an arrow on it, pointing left or right.
+fn arrow(right: bool, lit: bool) -> RgbaImage {
+    let big = ARROW * 4;
+    let b = big as f32;
+    let pad = 6.0;
+    let bx = [pad, pad, b - pad, b - pad];
+    let width = if lit { 8.0 } else { 6.0 };
+    let inner = [bx[0] + width, bx[1] + width, bx[2] - width, bx[3] - width];
+    let mut im = RgbaImage::new(big, big);
+    for y in 0..big {
+        for x in 0..big {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            if !in_ellipse(px, py, bx) {
+                continue;
+            }
+            // The arrow: a triangle pointing out of the middle.
+            let (u, v) = ((px - b / 2.0) / (b / 2.0), (py - b / 2.0) / (b / 2.0));
+            let u = if right { u } else { -u };
+            let in_arrow = (-0.25..0.4).contains(&u) && v.abs() < (0.4 - u) * 0.85;
+            let p = if in_arrow {
+                [255, 255, 255, 255]
+            } else if !in_ellipse(px, py, inner) {
+                [255, 255, 255, if lit { 235 } else { 150 }]
+            } else {
+                [20, 60, 140, if lit { 150 } else { 100 }]
+            };
+            im.put_pixel(x, y, Rgba(p));
+        }
+    }
+    imageops::resize(&im, ARROW, ARROW, imageops::FilterType::Lanczos3)
+}
+
 pub fn add_screen(archive: &mut Archive) {
     for (name, xml) in screens() {
         archive.put_text(name, &xml.replace('\n', "\r\n"));
@@ -259,6 +299,10 @@ pub fn add_screen(archive: &mut Archive) {
         &NAME_HIGH.to_lowercase(),
         png_rgba(&rounded_box(NAME_W, NAME_H, 10.0, [0, 20, 60, 110], [255, 255, 255, 220], 2.0)),
     );
+    for (name, right) in [("prev", false), ("next", true)] {
+        archive.put(&format!("resources/menus/onlinespecies{name}normal.png"), png_rgba(&arrow(right, false)));
+        archive.put(&format!("resources/menus/onlinespecies{name}high.png"), png_rgba(&arrow(right, true)));
+    }
     for (i, c) in COLORS.iter().enumerate() {
         archive.put(&format!("resources/menus/onlinecolor{i}normal.png"), png_rgba(&swatch(*c, false)));
         archive.put(&format!("resources/menus/onlinecolor{i}high.png"), png_rgba(&swatch(*c, true)));

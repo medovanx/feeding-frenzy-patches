@@ -23,7 +23,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Online rooms (LAN, or over a VPN) | Done: create a room or pick one from the rooms list, up to 5 players, Ready, the host starts the race |
 | Racing | Done: everyone's fish in your ocean, live standings, start stages together |
 | Saved races | Done: a new room can carry on from the host's saved stage, everyone with their own score and lives |
-| Name and fish colour | Done: typed and picked on the Online screen; your fish is that colour in your game and everyone else's |
+| Name, fish colour and species | Done: picked on the Online screen with a preview; your fish is that colour and species in your game and everyone else's |
 | Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
 
 ## Install
@@ -37,7 +37,7 @@ The first run backs up `FFArchive.saf` and `FeedingFrenzy.exe` to `.orig` copies
 The patcher also adds [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT, a copy is in [`bin/cnc-ddraw`](bin/cnc-ddraw)): it gives the game a sharp, borderless fullscreen picture at your monitor's resolution instead of switching the monitor to 640 x 480, and with the widescreen patch the picture fills a 16:9 screen with no black bars. Its settings are in `ddraw.ini` next to the game. If the game folder already has a `ddraw.dll`, yours is kept, settings and all.
 
 ## Play online
-Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), and click a colour for your fish (your fish swims beside the buttons in that colour); the first colour keeps the fish as the game draws it. Then:
+Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), click a colour for your fish (the first keeps it as the game draws it), and pick its species with the arrows beside the fish: the stage's own fish, or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, Spike and Max). Your fish swims there as the others will see it. Then:
 
 1. One player clicks **Online** on the main menu, then **Create**. That opens their room. Windows may ask whether Feeding Frenzy may use the network: allow it (private networks are enough).
 2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5). Click a room to join it.
@@ -47,7 +47,7 @@ Everyone installs the patch. On the Online screen (the **Online** bubble on the 
 
 **Saved races.** Every player's game remembers where they got to in their last online race: the stage, and their score and lives as that stage began. Next time, in any room, the host's room shows a third choice, **Saved Race**, with the stage and score it would carry on from. The host clicks **Go** under it and everyone starts the host's saved stage, each with their own saved score and lives (a player with no saved race starts that stage fresh). The save is in `ffmod.ini`, section `[race]`.
 
-While you race, your fish is your colour and the other players' fish swim in your ocean as see-through ghosts in their colours, with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
+While you race, your fish is your colour and species, with that species' mouth and size to be hit at (the stage's speed stays, so the race is fair), and the other players' fish swim in your ocean as see-through ghosts in their colours and species, with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
 
 Not on the same network? Use a VPN that puts you on one network (Radmin VPN, ZeroTier and the like); the rooms list finds rooms over it too. If a room still does not show up, put the host's address in `ffmod.ini` next to `FeedingFrenzy.exe` and the rooms list asks that address too:
 
@@ -55,6 +55,7 @@ Not on the same network? Use a VPN that puts you on one network (Radmin VPN, Zer
 [online]
 name=Fishy          ; the name the others see (default: your Windows user name; set on the Online screen)
 color=6             ; your fish colour, 0-8 (set on the Online screen)
+species=3           ; your fish, 0 the stage's own, 1-7 Angel, Eddie, J.D., Leon, Orca, Spike, Max
 host=192.168.1.20   ; also look for a room at this address
 ```
 
@@ -63,11 +64,12 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 ## Tests
 `fftest` (built with the rest, a copy is in `bin/`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `Patches\bin\fftest.exe <test>`:
 
-- `online` plays a full room: six copies, one creating a room and four joining it from the rooms list. It checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour (and tints its own), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
+- `online` plays a full room: six copies, one creating a room and four joining it from the rooms list. It checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour and species (and its own too), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
 - `name` types a new name on the Online screen and picks a colour, and checks that both are kept, that the screen shows your fish in that colour, that the typing sets off nothing else in the game, and that a restarted game reads them back.
 - `resume` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
 - `screens` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens.
 - `bubble` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
+- `species` plays a stage with each of the seven species as your fish.
 - `install` patches and restores a scratch copy of the game folder, and checks that cnc-ddraw is added when the game has none, a player's own is kept, and `--restore` puts everything back.
 - `all` runs them all.
 

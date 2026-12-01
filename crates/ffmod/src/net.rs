@@ -1,6 +1,6 @@
 //! Online rooms for up to five players: one hosts a room, the others find it and join.
 //!
-//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN3?", sent to
+//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN4?", sent to
 //! every network's broadcast address, to this PC and to the address in ffmod.ini); every
 //! open room answers with its name, port, player count and whether it is racing.
 //!
@@ -21,12 +21,14 @@ use std::time::{Duration, Instant};
 
 pub const MAX_PLAYERS: usize = 5;
 pub const COLORS: i32 = 9; // fish colours: 0 is the fish as drawn, 1-8 tints
+pub const SPECIES: i32 = 8; // fish species: 0 is the stage's own fish, 1-7 a player fish of the game
 
 const UDP_PORT: u16 = 47321;
 const TCP_PORT: u16 = 47322;
-// Version 3 adds fish colours; older games do not see these rooms (and the other way round).
-const QUERY: &[u8] = b"FFLAN3?";
-const MAGIC: &str = "FFLAN3";
+// Version 4 adds fish species (3 added colours); older games do not see these rooms (and
+// the other way round).
+const QUERY: &[u8] = b"FFLAN4?";
+const MAGIC: &str = "FFLAN4";
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
@@ -114,6 +116,7 @@ pub struct Player {
     pub name: String,
     pub ready: bool,
     pub color: i32,
+    pub species: i32,
 }
 
 #[derive(Clone)]
@@ -121,6 +124,7 @@ pub struct RemoteFish {
     pub id: i32,
     pub name: String,
     pub color: i32,
+    pub species: i32,
     pub state: FishState,
     pub age_ms: u32, // since the last update
 }
@@ -135,6 +139,7 @@ struct Shared {
     status: String,
     my_name: String,
     my_color: i32,
+    my_species: i32,
     room_name: String,
     roster: Vec<Player>,
     actions: VecDeque<String>,
@@ -147,6 +152,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     status: String::new(),
     my_name: String::new(),
     my_color: 0,
+    my_species: 0,
     room_name: String::new(),
     roster: Vec::new(),
     actions: VecDeque::new(),
@@ -175,6 +181,7 @@ struct Client {
     name: String,
     ready: bool,
     color: i32,
+    species: i32,
     out: TcpStream,
 }
 
@@ -318,7 +325,7 @@ fn encode_roster(r: &[Player]) -> Vec<u8> {
     let mut out = vec![r.len() as u8];
     for p in r {
         let name = saf::to_latin1(&p.name);
-        out.extend_from_slice(&[p.id as u8, p.ready as u8, p.color as u8, name.len() as u8]);
+        out.extend_from_slice(&[p.id as u8, p.ready as u8, p.color as u8, p.species as u8, name.len() as u8]);
         out.extend_from_slice(&name);
     }
     out
@@ -328,14 +335,15 @@ fn decode_roster(b: &[u8]) -> Vec<Player> {
     let mut r = Vec::new();
     let Some(&n) = b.first() else { return r };
     let mut i = 1;
-    while r.len() < n as usize && i + 4 <= b.len() {
-        let len = b[i + 3] as usize;
-        let (id, ready, color) = (b[i] as i32, b[i + 1] != 0, b[i + 2] as i32 % COLORS);
-        i += 4;
+    while r.len() < n as usize && i + 5 <= b.len() {
+        let len = b[i + 4] as usize;
+        let (id, ready, color, species) =
+            (b[i] as i32, b[i + 1] != 0, b[i + 2] as i32 % COLORS, b[i + 3] as i32 % SPECIES);
+        i += 5;
         if i + len > b.len() {
             break;
         }
-        r.push(Player { id, name: saf::latin1(&b[i..i + len]), ready, color });
+        r.push(Player { id, name: saf::latin1(&b[i..i + len]), ready, color, species });
         i += len;
     }
     r
@@ -352,16 +360,16 @@ fn send_to_clients(clients: &mut BTreeMap<u64, Client>, kind: u8, body: &[u8], e
 }
 
 fn publish_roster() {
-    let (name, color) = {
+    let (name, color, species) = {
         let g = shared();
-        (g.my_name.clone(), g.my_color)
+        (g.my_name.clone(), g.my_color, g.my_species)
     };
     let mut clients = CLIENTS.lock().unwrap();
-    let mut r = vec![Player { id: 0, name, ready: true, color }];
+    let mut r = vec![Player { id: 0, name, ready: true, color, species }];
     let mut others: Vec<Player> = clients
         .values()
         .filter(|c| c.id >= 0)
-        .map(|c| Player { id: c.id, name: c.name.clone(), ready: c.ready, color: c.color })
+        .map(|c| Player { id: c.id, name: c.name.clone(), ready: c.ready, color: c.color, species: c.species })
         .collect();
     others.sort_by_key(|p| p.id);
     r.extend(others);
@@ -399,9 +407,10 @@ fn host_handle(key: u64, kind: u8, body: &[u8]) -> bool {
             if id >= 0 {
                 return true;
             }
-            // [u8 colour] then the name.
+            // [u8 colour][u8 species] then the name.
             let color = body.first().map_or(0, |&c| c as i32 % COLORS);
-            let name = clean_name(&saf::latin1(body.get(1..).unwrap_or(&[])));
+            let species = body.get(1).map_or(0, |&s| s as i32 % SPECIES);
+            let name = clean_name(&saf::latin1(body.get(2..).unwrap_or(&[])));
             let mut clients = CLIENTS.lock().unwrap();
             if clients.values().filter(|c| c.id >= 0).count() >= MAX_PLAYERS - 1 {
                 let c = clients.get_mut(&key).unwrap();
@@ -417,6 +426,7 @@ fn host_handle(key: u64, kind: u8, body: &[u8]) -> bool {
             c.id = new_id;
             c.name = name.clone();
             c.color = color;
+            c.species = species;
             send(&mut c.out, WELCOME, &[new_id as u8]);
             drop(clients);
             event(&format!("{name} joined the room"));
@@ -527,7 +537,7 @@ fn host_thread() {
                 continue;
             }
             next_key += 1;
-            clients.insert(next_key, Client { id: -1, name: String::new(), ready: false, color: 0, out });
+            clients.insert(next_key, Client { id: -1, name: String::new(), ready: false, color: 0, species: 0, out });
             let key = next_key;
             readers.push(std::thread::spawn(move || client_reader(key, s)));
         }
@@ -580,11 +590,11 @@ fn guest_thread(room: Room) {
     if let Ok(out) = s.try_clone() {
         *TO_HOST.lock().unwrap() = Some(out);
     }
-    let (my_name, my_color) = {
+    let (my_name, my_color, my_species) = {
         let g = shared();
-        (g.my_name.clone(), g.my_color)
+        (g.my_name.clone(), g.my_color, g.my_species)
     };
-    let mut hello = vec![my_color as u8];
+    let mut hello = vec![my_color as u8, my_species as u8];
     hello.extend_from_slice(&saf::to_latin1(&my_name));
     send(&mut s, HELLO, &hello);
     let mut inbuf = Vec::new();
@@ -741,7 +751,7 @@ fn browse_thread(extra: String) {
 
 // ---- the game's side ----------------------------------------------------------------
 
-fn launch(role: Role, name: &str, color: i32) {
+fn launch(role: Role, name: &str, color: i32, species: i32) {
     stop();
     STOP.store(false, Ordering::SeqCst);
     set_role(role);
@@ -750,6 +760,7 @@ fn launch(role: Role, name: &str, color: i32) {
     let mut g = shared();
     g.my_name = clean_name(name);
     g.my_color = if (0..COLORS).contains(&color) { color } else { 0 };
+    g.my_species = if (0..SPECIES).contains(&species) { species } else { 0 };
     g.roster.clear();
     g.actions.clear();
     g.events.clear();
@@ -761,8 +772,8 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     *THREAD.lock().unwrap() = Some(std::thread::spawn(f));
 }
 
-pub fn host_start(name: &str, color: i32) {
-    launch(Role::Host, name, color);
+pub fn host_start(name: &str, color: i32, species: i32) {
+    launch(Role::Host, name, color, species);
     {
         let mut g = shared();
         g.room_name = format!("{}'s room", g.my_name);
@@ -775,8 +786,8 @@ pub fn set_racing(racing: bool) {
     RACING.store(racing, Ordering::SeqCst);
 }
 
-pub fn browse_start(name: &str, color: i32, extra: &str) {
-    launch(Role::Browsing, name, color);
+pub fn browse_start(name: &str, color: i32, species: i32, extra: &str) {
+    launch(Role::Browsing, name, color, species);
     let extra = extra.to_string();
     spawn(move || browse_thread(extra));
 }
@@ -787,11 +798,11 @@ pub fn rooms() -> Vec<Room> {
 }
 
 pub fn join_room(room: &Room) {
-    let (name, color) = {
+    let (name, color, species) = {
         let g = shared();
-        (g.my_name.clone(), g.my_color)
+        (g.my_name.clone(), g.my_color, g.my_species)
     };
-    launch(Role::Guest, &name, color);
+    launch(Role::Guest, &name, color, species);
     shared().room_name = room.name.clone();
     let room = room.clone();
     spawn(move || guest_thread(room));
@@ -915,6 +926,7 @@ pub fn remotes() -> Vec<RemoteFish> {
                 id,
                 name: p.map_or_else(|| format!("Player {}", id + 1), |p| p.name.clone()),
                 color: p.map_or(0, |p| p.color),
+                species: p.map_or(0, |p| p.species),
                 state: *st,
                 age_ms: t.elapsed().as_millis() as u32,
             }

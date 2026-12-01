@@ -52,6 +52,72 @@ const COLORS: [Color; 9] = [
 ];
 const COLOR_NAMES: [&str; 9] = ["As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
 
+/// Fish species a player can be, as (shown name, the game's player fish config). 0 is the
+/// stage's own fish. Saved in ffmod.ini, [online] species=.
+const SPECIES: [(&str, &str); 8] = [
+    ("The stage's fish", ""),
+    ("Angel", "config/fish/angelplayer.xml"),
+    ("Eddie", "config/fish/anglerplayer.xml"),
+    ("J.D.", "config/fish/jdplayer.xml"),
+    ("Leon", "config/fish/lionplayer.xml"),
+    ("Orca", "config/fish/orcaplayer.xml"),
+    ("Spike", "config/fish/pufferplayer.xml"),
+    ("Max", "config/fish/sharkplayer.xml"),
+];
+
+/// What makes a species look and bite as it does, from its player fish config: its art,
+/// where its mouth is (hotSpot), the box it is hit in (collision) and its eating frames.
+#[derive(Clone, Default)]
+struct Body {
+    anim_path: String,
+    hot_spot: [f32; 4],
+    collision: Option<[f32; 4]>,
+    eat_finish: i32,
+    unsafe_eat: (i32, i32),
+}
+
+fn floats(s: &str) -> Option<[f32; 4]> {
+    let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+fn xml_attr(xml: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let a = xml.find(&key)? + key.len();
+    Some(xml[a..a + xml[a..].find('"')?].to_string())
+}
+
+/// A species' body, read from its config the way the game reads it (0x417530), with the
+/// game's defaults for what a config leaves out.
+fn body(species: i32) -> Option<Body> {
+    let cfg = SPECIES.get(species as usize)?.1;
+    let xml = saf::latin1(&archive::read(cfg)?);
+    let mut anim = saf::norm(&xml_attr(&xml, "animPath")?);
+    if !anim.ends_with('/') {
+        anim.push('/');
+    }
+    let pair = xml_attr(&xml, "unsafeEatFrames").unwrap_or_default();
+    let nums: Vec<i32> =
+        pair.trim_matches(|c| c == '(' || c == ')').split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    Some(Body {
+        anim_path: anim,
+        hot_spot: xml_attr(&xml, "hotSpot").and_then(|s| floats(&s)).unwrap_or([-24.0, -24.0, 24.0, 24.0]),
+        collision: xml_attr(&xml, "collision").and_then(|s| floats(&s)),
+        eat_finish: xml_attr(&xml, "eatFinishFrame").and_then(|s| s.trim().parse().ok()).unwrap_or(5),
+        unsafe_eat: if nums.len() == 2 { (nums[0], nums[1]) } else { (0, 100) },
+    })
+}
+
+/// The art folder a player's fish is drawn from: their species', or the stage's.
+fn species_art(species: i32, stage: &str) -> String {
+    if species > 0
+        && let Some(b) = body(species)
+    {
+        return b.anim_path;
+    }
+    archive::species_for_stage(stage)
+}
+
 const GOLD: Color = rgb(255, 236, 140);
 const WHITE: Color = rgb(255, 255, 255);
 const GREEN: Color = rgb(190, 255, 190);
@@ -129,6 +195,13 @@ struct Mod {
     orig_stage_action: usize,
     orig_present: usize,
     orig_set_anim_path: usize,
+    orig_set_hot_spot: usize,
+    orig_set_collision: usize,
+    orig_set_eat_finish: usize,
+    orig_set_unsafe_eat: usize,
+    species: i32,
+    body_fish: Obj, // the player fish being built with another species' body
+    body: Body,
     orig_wnd_proc: isize,
     wnd_unicode: bool,
     running_remote: bool, // an action another player asked for is being run
@@ -340,6 +413,13 @@ fn wrap_window() {
     log!("keyboard: window wrapped");
 }
 
+fn set_species(s: i32) {
+    let s = s.rem_euclid(SPECIES.len() as i32);
+    st().species = s;
+    ini_put("online", "species", &s.to_string());
+    log!("species: {s} ({})", SPECIES[s as usize].0);
+}
+
 fn set_color(c: i32) {
     if !(0..COLORS.len() as i32).contains(&c) {
         return;
@@ -418,6 +498,10 @@ fn on_action(a: &str) -> bool {
         return true;
     }
     finish_editing(true); // any other button keeps the name being typed
+    if a == "onlineSpeciesPrev" || a == "onlineSpeciesNext" {
+        set_species(st().species + if a == "onlineSpeciesNext" { 1 } else { -1 });
+        return true;
+    }
     if let Some(n) = a.strip_prefix("onlineColor") {
         set_color(n.parse().unwrap_or(-1));
         return true;
@@ -428,12 +512,12 @@ fn on_action(a: &str) -> bool {
             return true;
         }
         "onlineHost" => {
-            net::host_start(&st().name, st().color);
+            net::host_start(&st().name, st().color, st().species);
             show_online_home();
             return true;
         }
         "onlineJoin" => {
-            net::browse_start(&st().name, st().color, &st().host_address);
+            net::browse_start(&st().name, st().color, st().species, &st().host_address);
             st().rooms_shown.clear();
             show_screen(Screen::Rooms);
             return true;
@@ -653,7 +737,7 @@ fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
     if stage.is_null() {
         return;
     }
-    let species = archive::species_for_stage(&r.stage_name());
+    let species = species_art(rf.species, &r.stage_name());
     let Some(swim) = sprites::anim(&species, "swim").filter(|s| !s.is_empty()) else { return };
     let turn = sprites::anim(&species, "turn").unwrap_or_default();
     let eat = sprites::anim(&species, "eat").unwrap_or_default();
@@ -710,7 +794,15 @@ fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
     sprites::draw_frame(dc, &fr, r.sx < 0.0, cx, cy, w, h, 170);
     text(dc, INFO_FONT, cx, cy - h / 2 - 20, &rf.name, name_color(rf.color), 1, 255);
     if first {
-        log!("drawing {}'s fish ({} at {:.0},{:.0}, colour {})", rf.name, r.stage_name(), r.x, r.y, rf.color);
+        log!(
+            "drawing {}'s fish ({} at {:.0},{:.0}, colour {}, species {})",
+            rf.name,
+            r.stage_name(),
+            r.x,
+            r.y,
+            rf.color,
+            rf.species
+        );
     }
     if log_now {
         log!("fish of {} at {:.0},{:.0}", rf.name, r.x, r.y);
@@ -924,31 +1016,36 @@ fn draw_name_and_color(dc: HDC) {
     draw_preview(dc, &shown);
 }
 
-// The preview: your fish swimming beside the Create and Connect buttons, in the colour
-// picked and with your name over it, as the others will see it.
-const PREVIEW_SPECIES: &str = "resources/angelfish/";
+// The preview: your fish swimming beside the Create and Connect buttons, between the
+// species arrows (crates/ffpatch online.rs SPECIES_*), in the colour picked and with
+// your name over it, as the others will see it. The stage's own fish shows as the first
+// stage's angelfish.
 const PREVIEW_X: i32 = 379; // in the pop-up: the space right of the big buttons
 const PREVIEW_Y: i32 = 146;
-const PREVIEW_SIZE: f32 = 104.0; // the widest the fish is drawn
+const PREVIEW_SIZE: f32 = 80.0; // the widest the fish is drawn
 
 fn draw_preview(dc: HDC, name: &str) {
-    let Some(swim) = sprites::anim(PREVIEW_SPECIES, "swim").filter(|s| !s.is_empty()) else { return };
+    let sp = st().species;
+    let art = species_art(sp, "");
+    let c = st().color;
+    let (cx, base_y) = (POP_X + PREVIEW_X, POP_Y + PREVIEW_Y);
+    text(dc, INFO_FONT, cx, base_y + 42, SPECIES[sp as usize].0, WHITE, 1, 200);
+    let Some(swim) = sprites::anim(&art, "swim").filter(|s| !s.is_empty()) else { return };
     let t = now();
     let mut fr = swim[(t / 33) as usize % swim.len()];
-    let c = st().color;
     if c > 0 && (c as usize) < COLORS.len() {
         fr = sprites::tinted(fr, COLORS[c as usize]);
     }
     let s = (PREVIEW_SIZE / fr.w.max(fr.h) as f32).min(1.0);
     let (w, h) = ((fr.w as f32 * s) as i32, (fr.h as f32 * s) as i32);
     // A gentle bob, as if it were treading water.
-    let bob = ((t as f32 / 600.0).sin() * 4.0) as i32;
-    let (cx, cy) = (POP_X + PREVIEW_X, POP_Y + PREVIEW_Y + bob);
+    let cy = base_y + ((t as f32 / 600.0).sin() * 4.0) as i32;
     sprites::draw_frame(dc, &fr, false, cx, cy, w, h, 255);
     text(dc, INFO_FONT, cx, cy - h / 2 - 18, name, name_color(c), 1, 255);
-    if st().preview_logged != c {
-        st().preview_logged = c;
-        log!("preview: {} fish, {w} x {h}", COLOR_NAMES[c as usize]);
+    let shown = c * 100 + sp;
+    if st().preview_logged != shown {
+        st().preview_logged = shown;
+        log!("preview: {} {} fish, {w} x {h}", COLOR_NAMES[c as usize], SPECIES[sp as usize].0);
     }
 }
 
@@ -1156,6 +1253,10 @@ fn auto_name() {
     } else if step == 3 && now().wrapping_sub(st().step_at) > 1000 {
         let pick = std::env::var("FFMOD_PICK").unwrap_or_else(|_| "0".into());
         run_action(&format!("onlineColor{pick}"));
+        let steps: i32 = std::env::var("FFMOD_PICK_SPECIES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        for _ in 0..steps {
+            run_action("onlineSpeciesNext");
+        }
         log!("auto: name and colour set");
         st().step = 4;
     }
@@ -1274,7 +1375,9 @@ fn tint_filter_vtable() -> *const usize {
 
 unsafe extern "fastcall" fn set_anim_path_hook(fish: Obj, _edx: Obj, path: Str) {
     let c = st().color;
-    if c > 0 && net::connected() {
+    let sp = st().species;
+    let online = net::connected();
+    if c > 0 && online {
         let filter = game::alloc(game::FILTER_SIZE);
         if !filter.is_null() {
             // SAFETY: the game's own filter, with our pixel function in its vtable.
@@ -1285,11 +1388,56 @@ unsafe extern "fastcall" fn set_anim_path_hook(fish: Obj, _edx: Obj, path: Str) 
                     fish, filter,
                 );
             }
-            log!("your fish: {}", COLOR_NAMES[c as usize]);
         }
+    }
+    // Another species: its art now, and its mouth, hit box and eating frames as the game
+    // sets them next (the setters below); the stage's speed stays.
+    st().body_fish = std::ptr::null_mut();
+    let mut path = path;
+    if sp > 0
+        && online
+        && let Some(b) = body(sp)
+    {
+        game::destroy_str(path);
+        path = game::make_str(&b.anim_path);
+        st().body_fish = fish;
+        st().body = b;
+    }
+    if (c > 0 || sp > 0) && online {
+        log!("your fish: {} {}", COLOR_NAMES[c as usize], SPECIES[sp as usize].0);
     }
     // SAFETY: the game's own setAnimPath.
     unsafe { std::mem::transmute::<usize, game::SetAnimPathFn>(st().orig_set_anim_path)(fish, path) }
+}
+
+unsafe extern "fastcall" fn set_hot_spot_hook(fish: Obj, _edx: Obj, rect: game::Rect4) {
+    let rect = if fish == st().body_fish { game::Rect4(st().body.hot_spot) } else { rect };
+    // SAFETY: the game's own setHotSpot.
+    unsafe { std::mem::transmute::<usize, game::SetRectFn>(st().orig_set_hot_spot)(fish, rect) }
+}
+
+unsafe extern "fastcall" fn set_collision_hook(fish: Obj, _edx: Obj, rect: *mut u8) {
+    if fish == st().body_fish
+        && let Some(col) = st().body.collision
+    {
+        // SAFETY: a rect object: its vtable, then four floats.
+        unsafe { std::ptr::copy_nonoverlapping(col.as_ptr(), rect.add(4) as *mut f32, 4) };
+        log!("your fish's body: hot spot {:?}, collision {:?}", st().body.hot_spot, col);
+    }
+    // SAFETY: the game's own setCollision.
+    unsafe { std::mem::transmute::<usize, game::SetPtrFn>(st().orig_set_collision)(fish, rect) }
+}
+
+unsafe extern "fastcall" fn set_eat_finish_hook(fish: Obj, _edx: Obj, frame: i32) {
+    let frame = if fish == st().body_fish { st().body.eat_finish } else { frame };
+    // SAFETY: the game's own setEatFinishFrame.
+    unsafe { std::mem::transmute::<usize, game::SetIntFn>(st().orig_set_eat_finish)(fish, frame) }
+}
+
+unsafe extern "fastcall" fn set_unsafe_eat_hook(fish: Obj, _edx: Obj, first: i32, last: i32) {
+    let (first, last) = if fish == st().body_fish { st().body.unsafe_eat } else { (first, last) };
+    // SAFETY: the game's own setUnsafeEatFrames.
+    unsafe { std::mem::transmute::<usize, game::SetTwoIntsFn>(st().orig_set_unsafe_eat)(fish, first, last) }
 }
 
 // ---- setup ----------------------------------------------------------------------------
@@ -1319,6 +1467,13 @@ fn init() {
             orig_stage_action: 0,
             orig_present: 0,
             orig_set_anim_path: 0,
+            orig_set_hot_spot: 0,
+            orig_set_collision: 0,
+            orig_set_eat_finish: 0,
+            orig_set_unsafe_eat: 0,
+            species: 0,
+            body_fish: std::ptr::null_mut(),
+            body: Body::default(),
             orig_wnd_proc: 0,
             wnd_unicode: false,
             running_remote: false,
@@ -1374,6 +1529,10 @@ fn init() {
     if let Some(v) = env("FFMOD_HOST") {
         st().host_address = v;
     }
+    st().species = ini_int("online", "species", 0).rem_euclid(SPECIES.len() as i32);
+    if let Some(v) = env("FFMOD_SPECIES") {
+        st().species = v.parse::<i32>().unwrap_or(0).rem_euclid(SPECIES.len() as i32);
+    }
     if let Some(v) = env("FFMOD_COLOR") {
         st().color = v.parse::<i32>().unwrap_or(0).rem_euclid(COLORS.len() as i32);
     }
@@ -1383,7 +1542,14 @@ fn init() {
     if let Some(v) = env("FFMOD_START") {
         st().auto_start = v;
     }
-    log!("ffmod loaded: name={} color={} host={} auto={}", st().name, st().color, st().host_address, st().auto);
+    log!(
+        "ffmod loaded: name={} color={} species={} host={} auto={}",
+        st().name,
+        st().color,
+        st().species,
+        st().host_address,
+        st().auto
+    );
     if st().save.ok {
         let s = st().save.clone();
         log!(
@@ -1402,6 +1568,10 @@ fn init() {
     st().orig_present = game::swap_slot(game::PRESENT_SLOT, present_hook as *const () as usize);
     st().orig_stage_action = game::swap_slot(game::STAGE_ACTION_SLOT, stage_action_hook as *const () as usize);
     st().orig_set_anim_path = game::swap_slot(game::PLAYER_ANIM_PATH_SLOT, set_anim_path_hook as *const () as usize);
+    st().orig_set_hot_spot = game::swap_slot(game::PLAYER_HOT_SPOT_SLOT, set_hot_spot_hook as *const () as usize);
+    st().orig_set_collision = game::swap_slot(game::PLAYER_COLLISION_SLOT, set_collision_hook as *const () as usize);
+    st().orig_set_eat_finish = game::swap_slot(game::PLAYER_EAT_FINISH_SLOT, set_eat_finish_hook as *const () as usize);
+    st().orig_set_unsafe_eat = game::swap_slot(game::PLAYER_UNSAFE_EAT_SLOT, set_unsafe_eat_hook as *const () as usize);
     log!("hooks in place");
 }
 

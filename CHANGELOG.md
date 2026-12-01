@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+- Fish species: arrows beside the Online screen's fish pick the stage's own fish or any of the game's seven player fish (Angel, Eddie, J.D., Leon, Orca, and the unused Spike and Max), saved in `ffmod.ini`. In a room your fish gets that species' art, mouth, hit box and eating frames (the stage's speed stays), and the others see it as that species.
+- The online protocol carries each player's species (rooms of 0.8 and older no longer show up).
+- `fftest species` plays a stage as every species.
+
 ## 0.8.0
 - The Online screen shows your fish swimming beside the buttons, in the colour picked and with your name over it.
 - cnc-ddraw 7.1.0 (MIT) is bundled in `bin/cnc-ddraw`: the patcher adds it with settings for a sharp borderless fullscreen picture when the game has no `ddraw.dll`, keeps a player's own, and `--restore` takes it away again.

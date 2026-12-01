@@ -45,6 +45,14 @@ pub type PresentFn = unsafe extern "thiscall" fn(Obj); // 0x474db0
 type StartGameFn = unsafe extern "thiscall" fn(Obj, i32, i32); // 0x42ee90
 pub type SetAnimPathFn = unsafe extern "thiscall" fn(Obj, Str); // 0x414af0
 pub type SetFilterFn = unsafe extern "thiscall" fn(Obj, Obj); // 0x4070a0
+/// A rectangle as the game passes it by value (four floats; scaled by 1.0 at 0x4a5f08).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Rect4(pub [f32; 4]);
+pub type SetRectFn = unsafe extern "thiscall" fn(Obj, Rect4);
+pub type SetPtrFn = unsafe extern "thiscall" fn(Obj, *mut u8);
+pub type SetIntFn = unsafe extern "thiscall" fn(Obj, i32);
+pub type SetTwoIntsFn = unsafe extern "thiscall" fn(Obj, i32, i32);
 pub type FilterCtorFn = unsafe extern "thiscall" fn(Obj, i32) -> Obj; // 0x448960
 
 unsafe fn func<T>(addr: usize) -> T {
@@ -59,7 +67,14 @@ pub const STAGE_ACTION_SLOT: usize = 0x4a5bc4; // vtable slot: StageScreen::onAc
 const SCREEN_SIZE: usize = 0x154; // size of a plain XML screen object
 // The player fish (PlayerFish, vtable 0x4a2910, made by 0x417530 from its config):
 pub const PLAYER_ANIM_PATH_SLOT: usize = 0x4a2910 + 0xe8; // setAnimPath(std::string) 0x414af0: loads its art
-pub const SET_FILTER_SLOT: usize = 0x1f0; // setColorFilter(filter*) 0x4070a0, called before setAnimPath
+pub const SET_FILTER_SLOT: usize = 0x1f0;
+// Then, after setAnimPath, its body from the config: setHotSpot(rect by value) 0x406e20,
+// setCollision(rect object*: vtable, four floats) 0x406290, setEatFinishFrame(int) 0x4070b0,
+// setUnsafeEatFrames(int first, int last) 0x4071b0.
+pub const PLAYER_HOT_SPOT_SLOT: usize = 0x4a2910 + 0x108;
+pub const PLAYER_COLLISION_SLOT: usize = 0x4a2910 + 0x128;
+pub const PLAYER_EAT_FINISH_SLOT: usize = 0x4a2910 + 0x1f8;
+pub const PLAYER_UNSAFE_EAT_SLOT: usize = 0x4a2910 + 0x218; // setColorFilter(filter*) 0x4070a0, called before setAnimPath
 // The colour filter an hsvOffset makes: 0x28 bytes, constructed with 0x448960(obj, 1);
 // its first virtual function recolours one pixel: (x?, y?, r, g, b, a, &r, &g, &b, &a).
 pub const FILTER_SIZE: usize = 0x28;
