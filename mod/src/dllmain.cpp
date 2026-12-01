@@ -1,17 +1,21 @@
 // ffmod.dll: online play for Feeding Frenzy.
 //
 // FeedingFrenzy.exe (patched by tools/patch.py) loads this DLL before it starts. The DLL
-// hooks two virtual functions by replacing their vtable slots:
-//   App::onAction(std::string)  - menu buttons; adds the "online*" actions and keeps two
-//                                 connected games starting stages together
-//   DDrawDisplay::present()     - every frame; runs the online session and draws the other
-//                                 player's fish over the picture just before it is shown
+// hooks three virtual functions by replacing their vtable slots:
+//   App::onAction(std::string)  - menu buttons; adds the "online*" actions (rooms, lobby)
+//                                 and starts everyone in a room together
+//   StageScreen::onAction       - Continue on a stage start screen starts everyone waiting there
+//   DDrawDisplay::present()     - every frame; runs the room and draws the other players'
+//                                 fish and the standings over the picture just before it is shown
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <map>
 #include <string>
+#include <vector>
 #include <share.h>
 
 #include "archive.h"
@@ -32,15 +36,13 @@ std::string g_auto;          // FFMOD_AUTO=host|join: drive the menus by itself 
 game::ActionFn g_origAction = nullptr;
 game::ActionFn g_origStageAction = nullptr;   // the stage screens' buttons (Continue, Next Stage...)
 game::PresentFn g_origPresent = nullptr;
-void* g_onlineScreen = nullptr;
-bool g_onlineShown = false;
 bool g_runningRemote = false;   // an action the other side asked for is being run
 DWORD g_firstFrame = 0;
 DWORD g_lastSend = 0;
 std::string g_toast;
 DWORD g_toastUntil = 0;
 
-// Menu actions the host's game sends to the guest's (the guest waits for them).
+// Menu actions the host's game sends to everyone else's (they wait for them).
 const char* const kSharedActions[] = {"newGame", "timeGame"};
 bool g_playing = false;   // the local stage is running (the fish has moved)
 
@@ -62,59 +64,112 @@ void Toast(const std::string& s, DWORD ms = 3000) {
 
 void RunAction(const std::string& action);
 
-// ---- online screen ----------------------------------------------------------------
+// ---- online screens -----------------------------------------------------------------
 
-void ShowOnline() {
-    if (!g_onlineScreen) g_onlineScreen = game::LoadScreen("config\\onlineScreen.xml");
-    if (!g_onlineScreen) {
-        LOG("could not load the online screen");
-        return;
-    }
-    game::ShowScreen(game::App(), g_onlineScreen, 0.2f);
-    g_onlineShown = true;
+// The pop-ups, made by tools/online.py. Only one is shown at a time.
+enum Screen { kNoScreen, kOnline, kRooms, kLobbyHost, kLobbyGuest, kLobbyReady, kScreenCount };
+const char* const kScreenFiles[kScreenCount] = {
+    nullptr, "config\\onlineScreen.xml", "config\\onlineRooms.xml", "config\\onlineLobbyHost.xml",
+    "config\\onlineLobbyGuest.xml", "config\\onlineLobbyReady.xml"};
+void* g_screens[kScreenCount] = {};
+Screen g_shown = kNoScreen;
+std::vector<net::Room> g_roomsShown;   // the rows on the rooms screen, as last drawn
+bool g_ready = false;
+
+// Pop-up geometry, as in tools/online.py (the pop-up sits at 92 + 107, 50).
+constexpr int kPopX = 199, kPopY = 50, kPopW = 457;
+constexpr int kRowX = 38, kRowY = 78, kRowW = 380, kRowStep = 44, kRows = 5;
+
+void HideScreen() {
+    if (g_shown != kNoScreen && g_screens[g_shown]) game::HideScreen(game::App(), g_screens[g_shown], 0.1f);
+    g_shown = kNoScreen;
 }
 
-void HideOnline() {
-    if (g_onlineScreen && g_onlineShown) game::HideScreen(game::App(), g_onlineScreen, 0.1f);
-    g_onlineShown = false;
+void ShowScreen(Screen s) {
+    if (g_shown == s) return;
+    if (!g_screens[s]) g_screens[s] = game::LoadScreen(kScreenFiles[s]);
+    if (!g_screens[s]) {
+        LOG("could not load %s", kScreenFiles[s]);
+        return;
+    }
+    HideScreen();
+    game::ShowScreen(game::App(), g_screens[s], 0.2f);
+    g_shown = s;
+    LOG("screen: %s", kScreenFiles[s]);
+}
+
+void ShowOnlineHome() {
+    switch (net::GetRole()) {
+    case net::Role::Host: ShowScreen(kLobbyHost); break;
+    case net::Role::Guest: ShowScreen(g_ready ? kLobbyReady : kLobbyGuest); break;
+    case net::Role::Browsing: ShowScreen(kRooms); break;
+    default: ShowScreen(kOnline);
+    }
 }
 
 // Returns true when the action was handled here and must not reach the game.
 bool OnAction(const std::string& a) {
     if (a == "online") {
-        ShowOnline();
+        ShowOnlineHome();
         return true;
     }
     if (a == "onlineHost") {
         net::HostStart(g_name);
+        ShowScreen(kLobbyHost);
         return true;
     }
     if (a == "onlineJoin") {
-        net::JoinStart(g_name, g_hostAddress);
+        net::BrowseStart(g_name, g_hostAddress);
+        g_roomsShown.clear();
+        ShowScreen(kRooms);
+        return true;
+    }
+    if (a.rfind("onlineRoom", 0) == 0) {
+        size_t i = (size_t)atoi(a.c_str() + 10);
+        if (i < g_roomsShown.size()) {
+            LOG("joining %s at %s", g_roomsShown[i].name.c_str(), g_roomsShown[i].address.c_str());
+            g_ready = false;
+            net::JoinRoom(g_roomsShown[i]);
+            ShowScreen(kLobbyGuest);
+        }
+        return true;
+    }
+    if (a == "onlineReady") {
+        net::SetReady();
+        g_ready = true;
+        ShowScreen(kLobbyReady);
+        return true;
+    }
+    if (a == "onlineGoNew" || a == "onlineGoTime") {
+        HideScreen();
+        RunAction(a == "onlineGoNew" ? "newGame" : "timeGame");
         return true;
     }
     if (a == "onlineLeave") {
         net::Stop();
+        g_ready = false;
+        ShowScreen(kOnline);
         return true;
     }
     if (a == "onlineBack") {
-        HideOnline();
+        HideScreen();
         return true;
     }
     if (net::Connected() && IsShared(a) && !g_runningRemote) {
         if (net::GetRole() == net::Role::Guest) {
-            Toast(net::PeerName() + " (the host) starts the game");
+            Toast(net::HostName() + " (the host) starts the race");
             return true;
         }
+        net::SetRacing(true);
         net::SendAction(a);
     }
-    if (IsShared(a)) HideOnline();
+    if (IsShared(a)) HideScreen();
     return false;
 }
 
 void __fastcall ActionHook(void* self, void* /*edx*/, game::Str action) {
     std::string a = action.c_str();
-    LOG("action: %s%s", a.c_str(), g_runningRemote ? " (from the other player)" : "");
+    LOG("action: %s%s", a.c_str(), g_runningRemote ? " (from another player)" : "");
     if (OnAction(a)) {
         game::DestroyStr(action);
         return;
@@ -128,12 +183,11 @@ void __fastcall ActionHook(void* self, void* /*edx*/, game::Str action) {
 bool IsStageAction(const std::string& a) { return a == "stageStart" || a == "nextStage"; }
 
 // Continue on a stage start screen: whoever clicks first starts their own stage, and
-// starts the other player's too if they are waiting on the same stage's start screen.
-// Nothing else on the stage screens is shared, so neither game is ever pulled out of a
-// stage it is playing.
+// starts everyone's who is waiting on the same stage's start screen. Nothing else on the
+// stage screens is shared, so no game is ever pulled out of a stage it is playing.
 void __fastcall StageActionHook(void* self, void* /*edx*/, game::Str action) {
     std::string a = action.c_str();
-    LOG("stage action: %s%s", a.c_str(), g_runningRemote ? " (from the other player)" : "");
+    LOG("stage action: %s%s", a.c_str(), g_runningRemote ? " (from another player)" : "");
     if (net::Connected() && a == "stageStart" && !g_runningRemote) net::SendAction("stageStart|" + CurrentStageName());
     g_origStageAction(self, action);
 }
@@ -148,7 +202,7 @@ void RunStageAction(const std::string& action) {
 
 void RunAction(const std::string& action) {
     if (action.rfind("stageStart|", 0) == 0) {
-        // The other player continued into a stage: follow only from that stage's start screen.
+        // Another player continued into a stage: follow only from that stage's start screen.
         std::string stage = action.substr(11);
         if (!g_playing && CurrentStageName() == stage) RunStageAction("stageStart");
         else LOG("not following into %s (here: %s, %s)", stage.c_str(), CurrentStageName().c_str(), g_playing ? "playing" : "not playing");
@@ -172,17 +226,31 @@ std::string FormatScore(int v) {
 // Text in one of the game's own fonts. align: 0 left, 1 centre, 2 right.
 constexpr const char* kInfoFont = "resources/menus/infoText14.xml";
 constexpr const char* kHudFont = "resources/hud/textFont.xml";
+constexpr COLORREF kGold = RGB(255, 236, 140), kWhite = RGB(255, 255, 255), kGreen = RGB(190, 255, 190);
 
-void DrawGameText(HDC dc, const char* font, int x, int y, const std::string& s, COLORREF tint, int align) {
+void DrawGameText(HDC dc, const char* font, int x, int y, const std::string& s, COLORREF tint, int align, BYTE alpha = 255) {
     const sprites::Font* f = sprites::LoadFont(font);
     if (!f) return;
     int w = sprites::TextWidth(f, s);
     if (align == 1) x -= w / 2;
     if (align == 2) x -= w;
-    sprites::DrawString(dc, f, x, y, s, tint);
+    sprites::DrawString(dc, f, x, y, s, tint, alpha);
 }
 
-void DrawGhost(HDC dc, const net::FishState& r) {
+// How one other player's fish is being drawn: where it was last drawn, and when it last
+// turned or ate (to play those animations).
+struct Ghost {
+    float lastSx = 0;
+    int lastScore = 0;
+    DWORD turnAt = 0, eatAt = 0;
+    float dx = 0, dy = 0;
+    bool placed = false, logged = false;
+    DWORD lastLog = 0;
+};
+std::map<int, Ghost> g_ghosts;
+
+void DrawGhost(HDC dc, const net::RemoteFish& rf) {
+    const net::FishState& r = rf.state;
     void* stage = game::Stage();
     if (!stage) return;
     std::string species = archive::SpeciesForStage(r.stage);
@@ -195,54 +263,137 @@ void DrawGhost(HDC dc, const net::FishState& r) {
     float oy = layer ? game::Field<float>(layer, game::kPosY) : 0.f;
 
     // Play the game's turn animation when the fish changes direction, and its eat
-    // animation when the other player's score goes up; swim otherwise.
-    static float lastSx = 0;
-    static int lastScore = 0;
-    static DWORD turnAt = 0, eatAt = 0;
+    // animation when that player's score goes up; swim otherwise.
+    Ghost& g = g_ghosts[rf.id];
     DWORD now = GetTickCount();
-    if (lastSx != 0 && (lastSx < 0) != (r.sx < 0)) turnAt = now;
-    if (r.score > lastScore && lastScore >= 0) eatAt = now;
-    lastSx = r.sx;
-    lastScore = r.score;
+    if (g.lastSx != 0 && (g.lastSx < 0) != (r.sx < 0)) g.turnAt = now;
+    if (r.score > g.lastScore && g.placed) g.eatAt = now;
+    g.lastSx = r.sx;
+    g.lastScore = r.score;
     const std::vector<sprites::Frame>* set = swim;
     DWORD started = 0;
-    if (eat && !eat->empty() && now - eatAt < eat->size() * 33) {
+    if (eat && !eat->empty() && now - g.eatAt < eat->size() * 33) {
         set = eat;
-        started = eatAt;
-    } else if (turn && !turn->empty() && now - turnAt < turn->size() * 33) {
+        started = g.eatAt;
+    } else if (turn && !turn->empty() && now - g.turnAt < turn->size() * 33) {
         set = turn;
-        started = turnAt;
+        started = g.turnAt;
     }
-    size_t idx = started ? ((now - started) / 33) % set->size() : (now / 33) % set->size();
+    size_t idx = started ? ((now - started) / 33) % set->size() : ((now + rf.id * 170) / 33) % set->size();
     const auto& fr = (*set)[idx];
     float s = fabsf(r.sy) > 0.01f ? fabsf(r.sy) : 0.4f;
     int w = (int)(fr.w * s), h = (int)(fr.h * s);
     // Ease towards the last position received (updates come 20 times a second).
-    static float dx = 0, dy = 0;
-    if (fabsf(r.x - dx) > 150 || fabsf(r.y - dy) > 150) {
-        dx = r.x;
-        dy = r.y;
+    if (!g.placed || fabsf(r.x - g.dx) > 150 || fabsf(r.y - g.dy) > 150) {
+        g.dx = r.x;
+        g.dy = r.y;
+        g.placed = true;
     } else {
-        dx += (r.x - dx) * 0.35f;
-        dy += (r.y - dy) * 0.35f;
+        g.dx += (r.x - g.dx) * 0.35f;
+        g.dy += (r.y - g.dy) * 0.35f;
     }
-    int cx = (int)(dx + ox), cy = (int)(dy + oy);
+    int cx = (int)(g.dx + ox), cy = (int)(g.dy + oy);
     HDC mem = CreateCompatibleDC(dc);
     HGDIOBJ old = SelectObject(mem, r.sx < 0 ? fr.mirrored : fr.bmp);
     BLENDFUNCTION bf{AC_SRC_OVER, 0, 170, AC_SRC_ALPHA};
     AlphaBlend(dc, cx - w / 2, cy - h / 2, w, h, mem, 0, 0, fr.w, fr.h, bf);
     SelectObject(mem, old);
     DeleteDC(mem);
-    DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, net::PeerName(), RGB(255, 236, 140), 1);
-    static bool logged = false;
-    static DWORD lastLog = 0;
-    if (!logged) {
-        LOG("drawing the other player's fish (%s at %.0f,%.0f)", r.stage, r.x, r.y);
-        logged = true;
+    DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, rf.name, kGold, 1);
+    if (!g.logged) {
+        LOG("drawing %s's fish (%s at %.0f,%.0f)", rf.name.c_str(), r.stage, r.x, r.y);
+        g.logged = true;
     }
-    if (now - lastLog > 2000) {
-        LOG("other fish at %.0f,%.0f", r.x, r.y);
-        lastLog = now;
+    if (now - g.lastLog > 2000) {
+        LOG("fish of %s at %.0f,%.0f", rf.name.c_str(), r.x, r.y);
+        g.lastLog = now;
+    }
+}
+
+std::string ShortStage(const std::string& st) {
+    size_t colon = st.find(':');
+    return colon == std::string::npos ? st : st.substr(0, colon);   // "Stage 3"
+}
+
+// The race standings at the top right, under the HUD: everyone's score, best first.
+void DrawStandings(HDC dc, const std::vector<net::RemoteFish>& others) {
+    struct Line {
+        std::string name, stage;
+        int score;
+        bool me;
+    };
+    std::vector<Line> lines;
+    std::string here = CurrentStageName();
+    lines.push_back({g_name, "", game::Score(), true});
+    for (auto& o : others)
+        if (o.ageMs < 5000)
+            lines.push_back({o.name, o.state.stage[0] && here != o.state.stage ? ShortStage(o.state.stage) : "", o.state.score, false});
+    if (lines.size() < 2) return;
+    std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.score > b.score; });
+    int y = 80;
+    for (size_t i = 0; i < lines.size(); i++, y += 22) {
+        const Line& l = lines[i];
+        std::string text = std::to_string(i + 1) + ". " + l.name + (l.stage.empty() ? "" : " (" + l.stage + ")") + ": " + FormatScore(l.score);
+        DrawGameText(dc, kHudFont, 842, y, text, l.me ? kWhite : kGold, 2);
+    }
+}
+
+void DrawRooms(HDC dc) {
+    g_roomsShown = net::Rooms();
+    if (g_roomsShown.size() > (size_t)kRows) g_roomsShown.resize(kRows);
+    static size_t lastCount = (size_t)-1;
+    if (g_roomsShown.size() != lastCount) {
+        LOG("rooms listed: %u", (unsigned)g_roomsShown.size());
+        lastCount = g_roomsShown.size();
+    }
+    if (g_roomsShown.empty()) {
+        DrawGameText(dc, kInfoFont, kPopX + kPopW / 2, kPopY + kRowY + 2 * kRowStep + 10, net::Status(), kWhite, 1);
+        return;
+    }
+    for (size_t i = 0; i < g_roomsShown.size(); i++) {
+        const net::Room& r = g_roomsShown[i];
+        int x = kPopX + kRowX, y = kPopY + kRowY + (int)i * kRowStep;
+        DrawGameText(dc, kHudFont, x + 14, y + 7, r.name, kWhite, 0);
+        bool full = r.players >= r.max;
+        char right[64];
+        sprintf_s(right, "%s%d / %d players", r.racing ? "racing, " : "", r.players, r.max);
+        DrawGameText(dc, kInfoFont, x + kRowW - 14, y + 10, full ? "full" : right, full ? RGB(255, 170, 150) : kGold, 2);
+    }
+}
+
+void DrawLobby(HDC dc) {
+    auto roster = net::Roster();
+    int cx = kPopX + kPopW / 2;
+    if (!net::Connected()) {
+        DrawGameText(dc, kInfoFont, cx, kPopY + 140, net::Status(), kWhite, 1);
+        return;
+    }
+    std::string room = roster.empty() ? "" : roster[0].name + "'s room";
+    char sub[96];
+    sprintf_s(sub, "%s  -  %d of %d players", room.c_str(), (int)roster.size(), net::kMaxPlayers);
+    DrawGameText(dc, kInfoFont, cx, kPopY + 44, sub, kWhite, 1);
+    int me = net::MyId();
+    for (int i = 0; i < net::kMaxPlayers; i++) {
+        int y = kPopY + 74 + i * 30, x = kPopX + 70;
+        if (i >= (int)roster.size()) {
+            DrawGameText(dc, kHudFont, x, y, "Open", kWhite, 0, 90);
+            continue;
+        }
+        const net::Player& p = roster[i];
+        DrawGameText(dc, kHudFont, x, y, p.name + (p.id == me ? " (you)" : ""), p.id == me ? kWhite : kGold, 0);
+        const char* tag = p.id == 0 ? "Host" : p.ready ? "Ready" : "Not ready";
+        DrawGameText(dc, kInfoFont, kPopX + kPopW - 70, y + 3, tag, p.id == 0 ? kGold : p.ready ? kGreen : RGB(200, 200, 200), 2);
+    }
+    int ready = 0;
+    for (auto& p : roster) ready += p.id != 0 && p.ready;
+    if (g_shown == kLobbyGuest)
+        DrawGameText(dc, kInfoFont, cx, kPopY + 240, "Click Ok when you're ready. " + net::HostName() + " starts the race.", kWhite, 1);
+    if (g_shown == kLobbyReady)
+        DrawGameText(dc, kInfoFont, cx, kPopY + 240, "You're ready. Waiting for " + net::HostName() + " to start the race...", kGreen, 1);
+    if (g_shown == kLobbyHost && roster.size() > 1) {
+        char line[64];
+        sprintf_s(line, "%d of %d ready", ready, (int)roster.size() - 1);
+        DrawGameText(dc, kInfoFont, cx, kPopY + 304, line, ready == (int)roster.size() - 1 ? kGreen : kWhite, 1);
     }
 }
 
@@ -255,36 +406,35 @@ void DrawOverlay(void* display) {
     HDC dc = nullptr;
     if (FAILED(((GetDCFn)vt[0x44 / 4])(surf, &dc)) || !dc) return;
 
-    if (g_onlineShown) {
-        DrawGameText(dc, kInfoFont, 427, 266, net::Status(), RGB(255, 255, 255), 1);
-        if (net::Connected())
-            DrawGameText(dc, kInfoFont, 427, 290, "Press Back, then start New Game or Time Attack together", RGB(255, 236, 140), 1);
-    } else if (net::GetRole() != net::Role::None) {
-        std::string line = net::Connected() ? "Online with " + net::PeerName() : net::Status();
-        DrawGameText(dc, kInfoFont, 427, 458, line, net::Connected() ? RGB(190, 255, 190) : RGB(255, 225, 170), 1);
+    switch (g_shown) {
+    case kOnline: {
+        std::string st = net::Status();
+        if (st != "Not connected") DrawGameText(dc, kInfoFont, 427, 266, st, kWhite, 1);
+        break;
+    }
+    case kRooms: DrawRooms(dc); break;
+    case kLobbyHost:
+    case kLobbyGuest:
+    case kLobbyReady: DrawLobby(dc); break;
+    default:
+        if (net::GetRole() == net::Role::Host || net::GetRole() == net::Role::Guest) {
+            size_t n = net::Roster().size();
+            std::string line = net::Connected()
+                                   ? "Online: " + std::to_string(n) + (n == 1 ? " player" : " players") + " in " + net::HostName() + "'s room"
+                                   : net::Status();
+            DrawGameText(dc, kInfoFont, 427, 458, line, net::Connected() ? kGreen : RGB(255, 225, 170), 1);
+        }
     }
 
-    net::FishState r;
-    uint32_t age;
     void* stage = game::Stage();
-    if (stage && net::Connected() && net::Remote(r, age) && age < 2000 && r.alive) {
-        const game::Str& name = *(game::Str*)((char*)stage + game::kStageName);
-        if (r.stage == std::string(name.c_str())) DrawGhost(dc, r);
-    }
-    if (stage && net::Connected() && net::Remote(r, age)) {
-        char line[160];
+    if (stage && net::Connected()) {
+        auto others = net::Remotes();
         std::string here = CurrentStageName();
-        if (r.stage[0] && here != r.stage) {
-            std::string st = r.stage;
-            size_t colon = st.find(':');
-            if (colon != std::string::npos) st = st.substr(0, colon);   // "Stage 3"
-            sprintf_s(line, "%s (%s): %s", net::PeerName().c_str(), st.c_str(), FormatScore(r.score).c_str());
-        } else {
-            sprintf_s(line, "%s: %s", net::PeerName().c_str(), FormatScore(r.score).c_str());
-        }
-        DrawGameText(dc, kHudFont, 842, 88, line, RGB(255, 236, 140), 2);
+        for (auto& o : others)
+            if (o.ageMs < 2000 && o.state.alive && here == o.state.stage) DrawGhost(dc, o);
+        DrawStandings(dc, others);
     }
-    if (GetTickCount() < g_toastUntil) DrawGameText(dc, kHudFont, 427, 226, g_toast, RGB(255, 236, 140), 1);
+    if (GetTickCount() < g_toastUntil) DrawGameText(dc, kHudFont, 427, 226, g_toast, kGold, 1);
 
     ((ReleaseDCFn)vt[0x68 / 4])(surf, dc);
 }
@@ -330,15 +480,30 @@ void WatchStage() {
     if (!playing) since = 0;
     else if (!since) since = GetTickCount();
     else if (since != 1 && GetTickCount() - since > 4000) {
-        net::FishState r;
-        uint32_t age;
-        if (net::Remote(r, age)) {
-            LOG("scores: mine %d, %s's %d (update %u ms old)", game::Score(), net::PeerName().c_str(), r.score, age);
+        auto others = net::Remotes();
+        if (!others.empty() && others.size() + 1 >= net::Roster().size()) {
+            std::string line;
+            for (auto& o : others) line += ", " + o.name + " " + std::to_string(o.state.score);
+            LOG("scores: mine %d%s (%u players)", game::Score(), line.c_str(), (unsigned)(others.size() + 1));
             since = 1;
         }
     }
     lx = x;
     ly = y;
+}
+
+// The room changed: someone joined or left, or the host closed it.
+void WatchRoom() {
+    std::string e;
+    while (net::PopEvent(e))
+        if (g_shown == kNoScreen) Toast(e);   // a lobby shows its players already
+    bool inRoom = net::GetRole() == net::Role::Host || net::GetRole() == net::Role::Guest;
+    if ((g_shown == kLobbyGuest || g_shown == kLobbyReady) && !inRoom) {
+        g_ready = false;
+        ShowScreen(kOnline);
+    }
+    // Back in the lobby: the race is over and the room shows as open again.
+    if (g_shown == kLobbyHost) net::SetRacing(false);
 }
 
 void Tour() {
@@ -366,27 +531,49 @@ void Tour() {
     }
 }
 
+int g_autoPlayers = 2;   // FFMOD_PLAYERS: the host starts the race when this many are in and ready
+
 void AutoPilot() {
-    // FFMOD_AUTO=host|join: used by tools/test_online.py to play both sides on one PC.
+    // FFMOD_AUTO=host|join: used by tools/test_online.py to play every side on one PC.
     if (g_auto == "tour" || g_auto == "timetour" || g_auto == "play") {
         Tour();
         return;
     }
     DWORD t = GetTickCount() - g_firstFrame;
     static int step = 0;
+    static DWORD at = 0;
     if (step == 0 && t > 4000) {
         RunAction("online");
         step = 1;
     } else if (step == 1 && t > 5000) {
         RunAction(g_auto == "host" ? "onlineHost" : "onlineJoin");
         step = 2;
-    } else if (step == 2 && g_auto == "host" && net::Connected() && t > 9000) {
-        RunAction("onlineBack");
-        RunAction("newGame");
-        step = 3;
-    } else if (step == 3 && g_auto == "host" && t > 14000) {
-        RunAction("stageStart");
+    } else if (step == 2 && g_auto == "host") {
+        auto roster = net::Roster();
+        int ready = 0;
+        for (auto& p : roster) ready += p.ready;
+        if ((int)roster.size() >= g_autoPlayers && ready == (int)roster.size()) {
+            LOG("auto: everyone is ready (%d players)", (int)roster.size());
+            at = GetTickCount();
+            step = 3;
+        }
+    } else if (step == 3 && GetTickCount() - at > 2500) {
+        RunAction("onlineGoNew");
+        at = GetTickCount();
         step = 4;
+    } else if (step == 4 && GetTickCount() - at > 5000) {
+        RunAction("stageStart");
+        step = 5;
+    } else if (step == 2 && g_auto == "join" && g_shown == kRooms && !g_roomsShown.empty()) {
+        at = GetTickCount();
+        step = 6;
+    } else if (step == 6 && GetTickCount() - at > 1500) {
+        RunAction("onlineRoom0");
+        at = GetTickCount();
+        step = 7;
+    } else if (step == 7 && net::Connected() && GetTickCount() - at > 1500) {
+        RunAction("onlineReady");
+        step = 8;
     }
 }
 
@@ -401,6 +588,7 @@ void __fastcall PresentHook(void* display, void* /*edx*/) {
     if (!g_auto.empty()) AutoPilot();
     if (net::Connected()) SendMyState();
     WatchStage();
+    WatchRoom();
     DrawOverlay(display);
     g_origPresent(display);
 }
@@ -436,6 +624,7 @@ void Init(HMODULE self) {
     if (GetEnvironmentVariableA("FFMOD_AUTO", v, sizeof v)) g_auto = v;
     if (GetEnvironmentVariableA("FFMOD_NAME", v, sizeof v)) g_name = v;
     if (GetEnvironmentVariableA("FFMOD_HOST", v, sizeof v)) g_hostAddress = v;
+    if (GetEnvironmentVariableA("FFMOD_PLAYERS", v, sizeof v)) g_autoPlayers = atoi(v);
     LOG("ffmod loaded: name=%s host=%s auto=%s", g_name.c_str(), g_hostAddress.c_str(), g_auto.c_str());
 
     if (!archive::Open(g_dir + L"FFArchive.saf")) LOG("could not read FFArchive.saf");

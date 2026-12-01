@@ -1,19 +1,18 @@
-"""Play both sides of an online game on this PC and check that it works.
+r"""Play a full online room on this PC and check that it works.
 
 Usage: python tools/test_online.py [game folder]   (run tools/patch.py first)
 
-Makes two windowed copies of the patched game in %TEMP%\\ffmod-test (host and guest),
-starts both with FFMOD_AUTO set so they drive their own menus, and checks, from their
-logs and screenshots of their windows, that:
+Makes six windowed copies of the patched game in %TEMP%\ffmod-test, starts them with
+FFMOD_AUTO set so they drive their own menus (one creates a room, the others look for
+rooms and join it), and checks, from their logs and screenshots of their windows, that:
 
-  1. both load ffmod.dll and hook the game
-  2. the guest finds the host on the network and they connect
-  3. the host starts a new game and the guest's game follows
-  4. both enter the stage
-  5. each draws the other player's fish and shows their score
-  6. the guest sees the host's fish move when the host swims around (the mouse is moved)
-  7. the host notices when the guest closes their game
-  8. the host's game then closes cleanly
+  - every player finds the room in the rooms list and joins it, and clicks Ok
+  - the host sees all five players ready; a sixth player is told the room is full
+  - the host starts the race and every game follows, into the stage too
+  - each game draws the other four fish and shows all five scores
+  - everyone sees the host's fish move when the host swims around (the mouse is moved)
+  - everyone notices when a player leaves, and when the host closes the room
+  - the host's game closes cleanly
 
 Screenshots are saved next to the copies. Exit code 0 when every check passes.
 """
@@ -70,8 +69,8 @@ def make_copy(src: str, dst: str, x: int, y: int) -> None:
         os.remove(log)
 
 
-def start(folder: str, role: str, name: str) -> subprocess.Popen:
-    env = dict(os.environ, FFMOD_AUTO=role, FFMOD_NAME=name)
+def start(folder: str, role: str, name: str, players: int = 2) -> subprocess.Popen:
+    env = dict(os.environ, FFMOD_AUTO=role, FFMOD_NAME=name, FFMOD_PLAYERS=str(players))
     if role == "join":
         env["FFMOD_HOST"] = ""  # find the host on the network, as a player would
     return subprocess.Popen([os.path.join(folder, "FeedingFrenzy.exe")], cwd=folder, env=env)
@@ -156,76 +155,106 @@ def close_leftovers(base: str) -> None:
     time.sleep(1)
 
 
+PLAYERS = ["Host", "Ann", "Ben", "Cat", "Dan"]   # a full room; "Eve" then finds it full
+
+
 def main(folder: str) -> int:
     base = os.path.join(os.environ.get("TEMP", "."), "ffmod-test")
     close_leftovers(base)
-    host_dir, guest_dir = os.path.join(base, "host"), os.path.join(base, "guest")
-    for d, x in ((host_dir, 0), (guest_dir, 870)):
-        make_copy(folder, d, x, 40)
+    names = PLAYERS + ["Eve"]
+    dirs = {n: os.path.join(base, n.lower()) for n in names}
+    for i, n in enumerate(names):
+        make_copy(folder, dirs[n], 0 if i == 0 else 700 + 60 * i, 40 + 50 * i)
+    logs = {n: (lambda d=dirs[n]: read_log(d)) for n in names}
+    guests = PLAYERS[1:]
 
-    host = start(host_dir, "host", "Host")
+    procs = {"Host": start(dirs["Host"], "host", "Host", players=len(PLAYERS))}
     time.sleep(3)
-    guest = start(guest_dir, "join", "Guest")
+    for n in guests:
+        procs[n] = start(dirs[n], "join", n)
+        time.sleep(1)
     results = []
 
     def check(name: str, ok: bool) -> None:
         results.append((name, ok))
         print(("PASS " if ok else "FAIL ") + name, flush=True)
 
+    def every(cond, who, timeout: float) -> bool:
+        return wait_for(lambda: all(cond(logs[n]()) for n in who), timeout)
+
+    def shot(name: str, file: str) -> None:
+        screenshot(procs[name].pid, os.path.join(base, file))
+
     try:
-        hl = lambda: read_log(host_dir)
-        gl = lambda: read_log(guest_dir)
-        check("both games load ffmod.dll and hook the game",
-              wait_for(lambda: "hooks in place" in hl() and "hooks in place" in gl(), 30))
-        check("the guest finds the host and they connect",
-              wait_for(lambda: "Connected to Guest" in hl() and "Connected to Host" in gl(), 40))
-        time.sleep(0.5)
-        screenshot(host.pid, os.path.join(base, "online-host.png"))
-        screenshot(guest.pid, os.path.join(base, "online-guest.png"))
-        check("the host starts a new game and the guest follows",
-              wait_for(lambda: "action: newGame (from the other player)" in gl(), 30))
-        check("the host continues into the stage and the guest follows",
-              wait_for(lambda: "stage action: stageStart (from the other player)" in gl(), 30))
-        check("both stages are running",
-              wait_for(lambda: "playing: " in hl() and "playing: " in gl(), 30))
-        check("each game shows the other player's score",
-              wait_for(lambda: "scores: mine" in hl() and "scores: mine" in gl(), 30))
-        check("each game draws the other player's fish",
-              wait_for(lambda: "drawing the other player's fish" in hl() and "drawing the other player's fish" in gl(), 30))
-        # Swim the host's fish around with the mouse; the guest must see it move.
+        check("all five games load ffmod.dll and hook the game",
+              every(lambda l: "hooks in place" in l, PLAYERS, 40))
+        check("every player finds the host's room in the rooms list",
+              every(lambda l: "rooms listed: 1" in l, guests, 40))
+        check("all four players join the room",
+              every(lambda l: "net: In Host's room" in l, guests, 30)
+              and wait_for(lambda: all(f"{n} joined the room" in logs["Host"]() for n in guests), 10))
+        check("everyone clicks Ok and the host sees them all ready",
+              wait_for(lambda: "auto: everyone is ready (5 players)" in logs["Host"](), 30))
+        shot("Host", "lobby-host.png")
+        shot("Ann", "lobby-guest.png")
+
+        procs["Eve"] = start(dirs["Eve"], "join", "Eve")
+        if wait_for(lambda: "rooms listed: 1" in logs["Eve"](), 40):
+            time.sleep(0.7)
+            shot("Eve", "rooms.png")
+        check("a sixth player is turned away: the room is full",
+              wait_for(lambda: "The room is full" in logs["Eve"](), 30))
+        procs["Eve"].kill()
+
+        check("the host starts the race and every game follows",
+              every(lambda l: "action: newGame (from another player)" in l, guests, 30))
+        check("the host continues into the stage and every game follows",
+              every(lambda l: "stage action: stageStart (from another player)" in l, guests, 30))
+        check("all five stages are running", every(lambda l: "playing: " in l, PLAYERS, 30))
+        check("each game shows all five players' scores",
+              every(lambda l: "scores: mine" in l and "(5 players)" in l, PLAYERS, 30))
+        check("each game draws the other four players' fish",
+              every(lambda l: sum(1 for x in l.splitlines() if "drawing " in x and "'s fish" in x) >= 4, PLAYERS, 30))
+
+        # Swim the host's fish around with the mouse; the others must see it move.
         import math
-        hwnd = window_of(host.pid)
+        hwnd = window_of(procs["Host"].pid)
+        user32.SetForegroundWindow(hwnd)
         pt = W.POINT(0, 0)
         user32.ClientToScreen(hwnd, ctypes.byref(pt))
-        before = [l for l in gl().splitlines() if "other fish at" in l]
+        before = {n: len([l for l in logs[n]().splitlines() if "fish of Host at" in l]) for n in guests}
         t0 = time.time()
         while time.time() - t0 < 8:
             s = time.time() - t0
             user32.SetCursorPos(pt.x + 427 + int(300 * math.sin(s * 1.3)), pt.y + 280 + int(120 * math.sin(s * 2.1)))
             time.sleep(0.05)
-        after = [l.split("other fish at ")[1] for l in gl().splitlines() if "other fish at" in l][len(before):]
-        check("the guest sees the host's fish swim around", len(set(after)) >= 2)
+        moved = all(len(set([l.split(" at ")[1] for l in logs[n]().splitlines() if "fish of Host at" in l][before[n]:])) >= 2
+                    for n in guests)
+        check("every player sees the host's fish swim around", moved)
         time.sleep(1)
-        screenshot(host.pid, os.path.join(base, "host.png"))
-        screenshot(guest.pid, os.path.join(base, "guest.png"))
-        print("screenshots:", os.path.join(base, "host.png"), os.path.join(base, "guest.png"))
-        guest.kill()
-        check("the host notices when the guest leaves",
-              wait_for(lambda: "Guest left the game" in hl(), 15))
-        user32.PostMessageW(window_of(host.pid), 0x0010, 0, 0)  # WM_CLOSE: close the window
+        for n in ("Host", "Ann"):
+            shot(n, f"race-{n.lower()}.png")
+
+        procs["Dan"].kill()
+        check("the host and the others notice when a player leaves",
+              wait_for(lambda: "Dan left the room" in logs["Host"]() and "Dan left the room" in logs["Ann"](), 15))
+        user32.PostMessageW(window_of(procs["Host"].pid), 0x0010, 0, 0)  # WM_CLOSE: close the window
         try:
-            code = host.wait(15)
+            code = procs["Host"].wait(15)
         except subprocess.TimeoutExpired:
             code = None
         check("the host's game closes cleanly", code == 0)
+        check("the players still there notice the host closed the room",
+              every(lambda l: "Host closed the room" in l, ["Ann", "Ben", "Cat"], 15))
+        print("screenshots in", base)
     finally:
         if "--keep" not in sys.argv:
-            for p in (host, guest):
+            for p in procs.values():
                 p.kill()
     failed = [n for n, ok in results if not ok]
     if failed:
-        print("\nhost log:\n" + read_log(host_dir)[-3000:])
-        print("\nguest log:\n" + read_log(guest_dir)[-3000:])
+        for n in names:
+            print(f"\n{n} log:\n" + read_log(dirs[n])[-2500:])
     return 1 if failed else 0
 
 

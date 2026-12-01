@@ -213,6 +213,7 @@ SCREENS = [
     "mainmenu", "credits", "gameover", "gameovercontinue", "gamewon", "highscore", "highscoreentry",
     "loadscreen", "maplayout", "optionscreen", "pausescreen", "ssunlock", "stagechooser",
     "missingadpcm", "missingbothcodecs", "missingmp3", "onlinescreen",
+    "onlinerooms", "onlinelobbyhost", "onlinelobbyguest", "onlinelobbyready",
 ]
 HUD_WIDE = "resources/hud/hudBgWide.png"
 

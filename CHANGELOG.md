@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+- Online rooms for up to 5 players. Create opens a room; Connect shows the rooms list (every room on your networks, with its player count, full or racing), and a click joins one. The address in `ffmod.ini` is asked too.
+- The room shows who is in it. Players click Ok when ready; the host sees who is and starts the race with Go under New Game or Time Attack. Back leaves the room, or closes it for the host. Online while in a room returns to it.
+- Racing: every other player's fish is drawn in your ocean, and the standings (everyone's score, best first, with their stage when it differs) are shown under the bar. Continue on a stage's start screen starts everyone waiting there.
+- A sixth player is told the room is full; everyone sees players join and leave, and when the host closes the room.
+- The host passes everything on (one TCP connection per player); rooms are found with a UDP question to every network's broadcast address.
+- `tools/test_online.py` plays a full room with six copies of the game.
+
 ## 0.3.0
 - Online play: the Online bubble opens an Online screen (in the style of Game Options) with Create, Connect, End and Back. The guest finds the host on the network by itself, or connects to the address in `ffmod.ini`.
 - When connected, the host's New Game or Time Attack starts both games; a stage's Continue starts both when both are on that stage's start screen.
