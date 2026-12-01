@@ -289,8 +289,37 @@ void WatchStage() {
     ly = y;
 }
 
+void Tour() {
+    // FFMOD_AUTO=tour|timetour: start a stage, then pause it (tools/test_screens.py
+    // takes screenshots along the way).
+    DWORD t = GetTickCount() - g_firstFrame;
+    static int step = 0;
+    if (step == 0 && t > 4000) {
+        RunAction(g_auto == "timetour" ? "timeGame" : "newGame");
+        LOG("tour: stage start screen");
+        step = 1;
+    } else if (step == 1 && t > 9000) {
+        RunAction("stageStart");
+        step = 2;
+    } else if (step == 2 && t > 15000) {
+        LOG("tour: playing");
+        step = 3;
+    } else if (step == 3 && t > 18000) {
+        HWND w = FindWindowA(nullptr, "Feeding Frenzy");
+        PostMessageA(w, WM_KEYDOWN, 'P', 0);
+        PostMessageA(w, WM_CHAR, 'p', 0);
+        PostMessageA(w, WM_KEYUP, 'P', 0);
+        LOG("tour: paused");
+        step = 4;
+    }
+}
+
 void AutoPilot() {
     // FFMOD_AUTO=host|join: used by tools/test_online.py to play both sides on one PC.
+    if (g_auto == "tour" || g_auto == "timetour") {
+        Tour();
+        return;
+    }
     DWORD t = GetTickCount() - g_firstFrame;
     static int step = 0;
     if (step == 0 && t > 4000) {
