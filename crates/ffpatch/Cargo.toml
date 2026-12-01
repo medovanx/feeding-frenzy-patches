@@ -1,0 +1,24 @@
+[package]
+name = "ffpatch"
+description = "Patch Feeding Frenzy: widescreen, and online play"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+# No unit tests here (fftest checks the patch on the game), and a test program named
+# ffpatch-*.exe would need administrator rights (see build.rs).
+test = false
+doctest = false
+
+[[bin]]
+name = "ffpatch"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+saf.workspace = true
+image.workspace = true
+regex.workspace = true

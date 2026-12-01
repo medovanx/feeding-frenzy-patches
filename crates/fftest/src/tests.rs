@@ -1,0 +1,407 @@
+//! The tests. Each returns true when every check passed.
+
+use crate::harness::*;
+use regex::Regex;
+use saf::Archive;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const PLAYERS: [&str; 5] = ["Host", "Ann", "Ben", "Cat", "Dan"]; // a full room; "Eve" then finds it full
+const COLOR_NAMES: [&str; 9] = ["As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
+
+fn colour_of(name: &str) -> i32 {
+    match name {
+        "Host" => 6,
+        "Ann" => 1,
+        "Ben" => 0, // keeps the fish as drawn
+        "Cat" => 4,
+        "Dan" => 8,
+        _ => 0,
+    }
+}
+
+fn dump_logs(dirs: &BTreeMap<&str, std::path::PathBuf>) {
+    for (n, d) in dirs {
+        let l = read_log(d);
+        println!("\n{n} log:\n{}", &l[l.len().saturating_sub(2500)..]);
+    }
+}
+
+/// A full online room on this PC.
+pub fn online(folder: &Path) -> bool {
+    let base = temp("ffmod-test");
+    close_leftovers(&base);
+    let names: Vec<&str> = PLAYERS.iter().copied().chain(["Eve"]).collect();
+    let dirs: BTreeMap<&str, _> = names.iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    for (i, n) in names.iter().enumerate() {
+        let i = i as i32;
+        make_copy(folder, &dirs[n], if i == 0 { 0 } else { 700 + 60 * i }, 40 + 50 * i);
+    }
+    let log = |n: &str| read_log(&dirs[n]);
+    let every =
+        |cond: &dyn Fn(&str) -> bool, who: &[&str], secs: f64| wait_for(|| who.iter().all(|n| cond(&log(n))), secs);
+    let guests = &PLAYERS[1..];
+    let mut procs = BTreeMap::new();
+    procs.insert(
+        "Host",
+        start(
+            &dirs["Host"],
+            Start { players: PLAYERS.len(), color: Some(colour_of("Host")), ..Start::new("host", "Host") },
+        ),
+    );
+    sleep(3.0);
+    for n in guests {
+        procs.insert(*n, start(&dirs[n], Start { color: Some(colour_of(n)), ..Start::new("join", n) }));
+        sleep(1.0);
+    }
+    let shot = |procs: &BTreeMap<&str, std::process::Child>, n: &str, file: &str| {
+        screenshot(procs[n].id(), &base.join(file));
+    };
+    let mut c = Checks::default();
+    c.check(
+        "all five games load ffmod.dll and hook the game",
+        every(&|l| l.contains("hooks in place"), &PLAYERS, 40.0),
+    );
+    c.check(
+        "every player finds the host's room in the rooms list",
+        every(&|l| l.contains("rooms listed: 1"), guests, 40.0),
+    );
+    c.check(
+        "all four players join the room",
+        every(&|l| l.contains("net: In Host's room"), guests, 30.0)
+            && wait_for(|| guests.iter().all(|n| log("Host").contains(&format!("{n} joined the room"))), 10.0),
+    );
+    c.check(
+        "everyone clicks Ok and the host sees them all ready",
+        wait_for(|| log("Host").contains("auto: everyone is ready (5 players)"), 30.0),
+    );
+    shot(&procs, "Host", "lobby-host.png");
+    shot(&procs, "Ann", "lobby-guest.png");
+
+    procs.insert("Eve", start(&dirs["Eve"], Start::new("join", "Eve")));
+    if wait_for(|| log("Eve").contains("rooms listed: 1"), 40.0) {
+        sleep(0.7);
+        shot(&procs, "Eve", "rooms.png");
+    }
+    c.check(
+        "a sixth player is turned away: the room is full",
+        wait_for(|| log("Eve").contains("The room is full"), 30.0),
+    );
+    kill(procs.get_mut("Eve").unwrap());
+
+    c.check(
+        "the host starts the race and every game follows",
+        every(&|l| l.contains("action: newGame (from another player)"), guests, 30.0),
+    );
+    c.check(
+        "the host continues into the stage and every game follows",
+        every(&|l| l.contains("stage action: stageStart (from another player)"), guests, 45.0),
+    );
+    c.check("all five stages are running", every(&|l| l.contains("playing: "), &PLAYERS, 30.0));
+    c.check(
+        "every player's game saves the race as the stage begins",
+        every(&|l| l.contains("saved race: mode 0, stage 0"), &PLAYERS, 15.0),
+    );
+    c.check(
+        "each game shows all five players' scores",
+        every(&|l| l.contains("scores: mine") && l.contains("(5 players)"), &PLAYERS, 30.0),
+    );
+    c.check(
+        "each game draws the other four players' fish",
+        every(&|l| l.lines().filter(|x| x.contains("drawing ") && x.contains("'s fish")).count() >= 4, &PLAYERS, 30.0),
+    );
+    let drawn_colour = |l: &str, other: &str| -> String {
+        let line = l.lines().find(|x| x.contains(&format!("drawing {other}'s fish"))).unwrap_or("");
+        line.rsplit_once("colour ").map(|(_, c)| c.trim_end_matches(')').to_string()).unwrap_or_default()
+    };
+    c.check(
+        "every game draws each fish in its player's colour, and tints its own",
+        PLAYERS.iter().all(|n| {
+            let l = log(n);
+            PLAYERS.iter().filter(|o| *o != n).all(|o| drawn_colour(&l, o) == colour_of(o).to_string())
+                && l.contains(&format!("your fish: {}", COLOR_NAMES[colour_of(n) as usize])) == (colour_of(n) > 0)
+        }),
+    );
+
+    // Swim the host's fish around with the mouse; the others must see it move.
+    let host_at = |l: &str| {
+        l.lines()
+            .filter(|x| x.contains("fish of Host at"))
+            .map(|x| x.split(" at ").nth(1).unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+    };
+    let before: BTreeMap<&str, usize> = guests.iter().map(|n| (*n, host_at(&log(n)).len())).collect();
+    swim_mouse(procs["Host"].id(), 8.0);
+    let moved = guests.iter().all(|n| {
+        let mut seen = host_at(&log(n)).split_off(before[n]);
+        seen.sort();
+        seen.dedup();
+        seen.len() >= 2
+    });
+    c.check("every player sees the host's fish swim around", moved);
+    sleep(1.0);
+    for n in ["Host", "Ann"] {
+        shot(&procs, n, &format!("race-{}.png", n.to_lowercase()));
+    }
+
+    kill(procs.get_mut("Dan").unwrap());
+    c.check(
+        "the host and the others notice when a player leaves",
+        wait_for(|| log("Host").contains("Dan left the room") && log("Ann").contains("Dan left the room"), 15.0),
+    );
+    close_window(procs["Host"].id());
+    let code = wait_exit(procs.get_mut("Host").unwrap(), 15.0);
+    c.check("the host's game closes cleanly", code == Some(0));
+    c.check(
+        "the players still there notice the host closed the room",
+        every(&|l| l.contains("Host closed the room"), &["Ann", "Ben", "Cat"], 15.0),
+    );
+    println!("screenshots in {}", base.display());
+    for p in procs.values_mut() {
+        kill(p);
+    }
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
+/// Carry on from a saved race in a new room: the host got to stage 4 (index 3) with
+/// 12,345 points and 2 lives, the other player to stage 2 with 777 points and 4 lives.
+pub fn resume(folder: &Path) -> bool {
+    let base = temp("ffmod-resume");
+    close_leftovers(&base);
+    let saves = [
+        ("Host", "stage=3\nmode=0\nlives=2\nscore=12345\nkeeper2=2\nkeeper3=20000\nkeeper4=0\nstageName=Stage 4\n"),
+        ("Ann", "stage=1\nmode=0\nlives=4\nscore=777\nkeeper2=2\nkeeper3=6000\nkeeper4=0\nstageName=Stage 2\n"),
+    ];
+    let dirs: BTreeMap<&str, _> = saves.iter().map(|(n, _)| (*n, base.join(n.to_lowercase()))).collect();
+    for (i, (n, save)) in saves.iter().enumerate() {
+        make_copy(folder, &dirs[n], if i == 0 { 0 } else { 870 }, 40);
+        std::fs::write(dirs[n].join("ffmod.ini"), format!("[race]\n{save}")).unwrap();
+    }
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start { how: "onlineGoSaved", ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut c = Checks::default();
+    c.check(
+        "each game reads its saved race",
+        wait_for(
+            || {
+                log("Host").contains("saved race: mode 0, stage 3 (Stage 4), score 12345, lives 2")
+                    && log("Ann").contains("saved race: mode 0, stage 1 (Stage 2), score 777, lives 4")
+            },
+            40.0,
+        ),
+    );
+    c.check(
+        "the host's room offers Saved Race",
+        wait_for(|| log("Host").contains("screen: config\\onlineLobbyHostSaved.xml"), 30.0),
+    );
+    if wait_for(|| log("Host").contains("auto: everyone is ready"), 40.0) {
+        sleep(1.0);
+        screenshot(host.id(), &base.join("lobby-saved.png"));
+        screenshot(ann.id(), &base.join("lobby-ann.png"));
+    }
+    c.check(
+        "both start the host's saved stage, each with their own score and lives",
+        wait_for(
+            || {
+                log("Host").contains("resumed race: mode 0, stage 3, score 12345, lives 2")
+                    && log("Ann").contains("resumed race: mode 0, stage 3, score 777, lives 4")
+            },
+            40.0,
+        ),
+    );
+    let stage_played = |l: &str| -> String {
+        let rest = l.rsplit("resumed race").next().unwrap_or("");
+        rest.split_once("playing: ").map(|(_, s)| s.lines().next().unwrap_or("").to_string()).unwrap_or_default()
+    };
+    c.check(
+        "Continue starts both, and both play the same stage",
+        wait_for(|| !stage_played(&log("Host")).is_empty() && !stage_played(&log("Ann")).is_empty(), 40.0)
+            && stage_played(&log("Host")) == stage_played(&log("Ann"))
+            && log("Ann").contains("stage action: stageStart (from another player)"),
+    );
+    // Saved 12,345 and 777; a fish may have eaten a little by the time the line is logged.
+    let score_line = |l: &str| l.lines().find(|x| x.contains("scores: mine")).unwrap_or("").to_string();
+    let host_re = Regex::new(r"scores: mine 12[3-9]\d\d, Ann 7\d\d\b").unwrap();
+    let ann_re = Regex::new(r"scores: mine 7\d\d, Host 12[3-9]\d\d\b").unwrap();
+    c.check(
+        "the scores carry on from the saved race",
+        wait_for(|| host_re.is_match(&score_line(&log("Host"))) && ann_re.is_match(&score_line(&log("Ann"))), 30.0),
+    );
+    c.check(
+        "the race is saved again as the resumed stage begins",
+        wait_for(
+            || {
+                ["Host", "Ann"].iter().all(|n| {
+                    log(n).rsplit("resumed race").next().unwrap_or("").contains("saved race: mode 0, stage 3 (")
+                })
+            },
+            15.0,
+        ),
+    );
+    sleep(1.0);
+    screenshot(host.id(), &base.join("race-host.png"));
+    screenshot(ann.id(), &base.join("race-ann.png"));
+    println!("screenshots in {}", base.display());
+    kill(&mut host);
+    kill(&mut ann);
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
+/// Change the online name and fish colour on the Online screen.
+pub fn name(folder: &Path) -> bool {
+    const NAME: &str = "Captain Fin";
+    const PICK: i32 = 7;
+    let base = temp("ffmod-name");
+    close_leftovers(&base);
+    let d = base.join("player");
+    make_copy(folder, &d, 0, 40);
+    std::fs::write(d.join("ffmod.ini"), "[online]\nname=Old Name\n").unwrap();
+    let mut c = Checks::default();
+    // No FFMOD_NAME: the name comes from ffmod.ini.
+    let mut p = start(
+        &d,
+        Start { env: vec![("FFMOD_TYPE", NAME.into()), ("FFMOD_PICK", PICK.to_string())], ..Start::new("name", "") },
+    );
+    c.check(
+        "the game starts with the saved name",
+        wait_for(|| read_log(&d).contains("ffmod loaded: name=Old Name color=0"), 30.0),
+    );
+    c.check(
+        "typing a name and picking a colour is kept",
+        wait_for(|| read_log(&d).contains("auto: name and colour set"), 30.0)
+            && read_log(&d).contains(&format!("name: {NAME}"))
+            && read_log(&d).contains(&format!("color: {PICK} (Purple)")),
+    );
+    sleep(1.0);
+    screenshot(p.id(), &base.join("online.png"));
+    let ini = std::fs::read_to_string(d.join("ffmod.ini")).unwrap_or_default();
+    c.check(
+        "ffmod.ini has the new name and colour",
+        ini.lines().any(|l| l == format!("name={NAME}")) && ini.lines().any(|l| l == format!("color={PICK}")),
+    );
+    let l = read_log(&d);
+    let between = l
+        .split_once("action: onlineName")
+        .map(|(_, r)| r.split("action: onlineColor").next().unwrap_or(""))
+        .unwrap_or("");
+    c.check("typing the name sets off nothing else in the game", !between.contains("action:"));
+    kill(&mut p);
+    let _ = std::fs::remove_file(d.join("ffmod.log"));
+    let mut p = start(&d, Start::new("none", ""));
+    c.check(
+        "a restarted game reads them back",
+        wait_for(|| read_log(&d).contains(&format!("ffmod loaded: name={NAME} color={PICK}")), 30.0),
+    );
+    kill(&mut p);
+    println!("screenshot in {}", base.display());
+    !c.failed()
+}
+
+/// Look at the widescreen patch on every kind of stage.
+pub fn screens(folder: &Path) -> bool {
+    const STAGES: [(&str, &str); 6] = [
+        ("Barracuda", "tour"),              // BigRidge, 1280 x 960
+        ("MeltingPot", "tour"),             // DeepSea
+        ("DuckAndCover", "tour"),           // LostCity
+        ("Boom", "tour"),                   // PotteryCave
+        ("BubbleBubble", "tour"),           // StarFish
+        ("SmallFishSmallPond", "timetour"), // SunkenTreasure, Time Attack
+    ];
+    let base = temp("ffmod-screens");
+    close_leftovers(&base);
+    let mut c = Checks::default();
+    for (path, mode) in STAGES {
+        let d = base.join(path);
+        make_copy(folder, &d, 0, 40);
+        // Make this stage the copy's first one (only the copy's archive is changed).
+        let arc = d.join("FFArchive.saf");
+        let mut a = Archive::load(&arc).unwrap();
+        let name = "config/stages/stagemanifest.xml";
+        let text = a.text(name).unwrap().replacen("path=\"SmallFishSmallPond\"", &format!("path=\"{path}\""), 1);
+        a.put_text(name, &text);
+        a.save(&arc).unwrap();
+        let mut p = start(&d, Start::new(mode, "Tour"));
+        let log = || read_log(&d);
+        let mut ok = wait_for(|| log().contains("tour: stage start screen"), 30.0);
+        sleep(3.0);
+        screenshot(p.id(), &base.join(format!("{path}-1-start.png")));
+        ok = ok && wait_for(|| log().contains("tour: playing"), 30.0);
+        let shot = base.join(format!("{path}-2-playing.png"));
+        screenshot(p.id(), &shot);
+        ok = ok && wait_for(|| log().contains("tour: paused"), 15.0);
+        sleep(2.0);
+        screenshot(p.id(), &base.join(format!("{path}-3-paused.png")));
+        c.check(&format!("{path} ({mode}) fills the screen"), ok && !black_sides(&shot));
+        kill(&mut p);
+        sleep(1.0);
+    }
+    println!("screenshots in {}", base.display());
+    !c.failed()
+}
+
+/// Black bars are pure black; a dark backdrop (DeepSea) is not. Look at each side.
+fn black_sides(png: &Path) -> bool {
+    let Ok(im) = image::open(png) else { return true };
+    let im = im.to_luma8();
+    let (w, h) = (im.width(), im.height());
+    for x in [2, w - 3] {
+        let band: Vec<u8> = (h / 4..h - 60).step_by(8).map(|y| im.get_pixel(x, y)[0]).collect();
+        if band.iter().filter(|&&v| v <= 1).count() as f64 > band.len() as f64 * 0.9 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Take the Game Options bubble apart the way the Online bubble is made (letters cut out,
+/// label painted out), set "Game" and "Options" back with the artist's spacing, and
+/// compare the result with the game's file pixel by pixel.
+pub fn bubble(folder: &Path) -> bool {
+    use ffpatch::bubble::*;
+    use ffpatch::img::Img;
+    let orig = folder.join("FFArchive.saf.orig");
+    let a = Archive::load(&if orig.exists() { orig } else { folder.join("FFArchive.saf") }).unwrap();
+    // The gaps between the letters' fill in the game's own label.
+    let game: (&[&str], f64, i64, &[i64]) = (&["G", "a", "m", "e"], (26.0 + 72.0) / 2.0, BASE_GAME, &[1, 3, 2]);
+    let options: (&[&str], f64, i64, &[i64]) =
+        (&["O", "p", "t", "i:Options", "o", "n:Options", "s"], (18.0 + 80.0) / 2.0, BASE_OPTIONS, &[2, 3, 3, 3, 2, 1]);
+    // The image as seen on the menu, over the sea colour.
+    let on_sea = |p: [f32; 4]| {
+        let al = p[3] / 255.0;
+        [p[0] * al + 30.0 * (1.0 - al), p[1] * al + 70.0 * (1.0 - al), p[2] * al + 160.0 * (1.0 - al)]
+    };
+    let mut c = Checks::default();
+    for state in ["normal", "high"] {
+        let original = Img::decode(a.get(&path(OPTIONS, state)).unwrap()).unwrap();
+        let b = Bubble::new(&a, state).unwrap();
+        let (o, h) = sources(&a, state).unwrap();
+        let lib = letters(&o, &h);
+        let mut out = b.empty.clone();
+        for (spelling, centre, base, gaps) in [game, options] {
+            let word: Vec<_> = spelling.iter().map(|k| &lib[k]).collect();
+            out = compose(&out, &word, centre, base, Some(gaps));
+        }
+        let rebuilt = Img::decode(&out.png()).unwrap();
+        let mut off = 0;
+        let mut largest = 0f32;
+        for (p, q) in rebuilt.px.iter().zip(&original.px) {
+            let (p, q) = (on_sea(*p), on_sea(*q));
+            let d = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0f32, f32::max);
+            largest = largest.max(d);
+            if d > 2.0 {
+                off += 1;
+            }
+        }
+        println!("{state}: {off} of {} pixels differ by more than 2 (largest {largest:.1})", rebuilt.px.len());
+        c.check(&format!("the rebuilt Game Options bubble ({state}) matches the game's"), off == 0);
+    }
+    !c.failed()
+}

@@ -1,0 +1,58 @@
+//! Play the patched game on this PC and check it works.
+//!
+//! Usage: fftest <test> [game folder]      (run ffpatch first)
+//!
+//! Tests:
+//!   online   a full room: six windowed copies, one creating a room, four joining it from
+//!            the rooms list and a sixth told it is full; the race and the stage start
+//!            together, every game draws the others' fish in their colours, everyone sees
+//!            players leave and the host close the room
+//!   resume   two copies with saved races carry on from the host's saved stage, each with
+//!            their own score and lives
+//!   name     typing a name and picking a fish colour on the Online screen is kept
+//!   screens  one stage of every backdrop (and Time Attack) fills the wide screen
+//!   bubble   the Game Options bubble, taken apart and rebuilt the way the Online bubble
+//!            is made, matches the game's file
+//!   all      every test above
+//!
+//! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
+
+mod harness;
+mod tests;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(which) = args.first().cloned() else {
+        eprintln!("usage: fftest online|resume|name|screens|bubble|all [game folder]");
+        std::process::exit(2);
+    };
+    let folder = match ffpatch::game_dir(args.get(1).map(String::as_str)) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let run = |name: &str| -> bool {
+        println!("== {name}");
+        match name {
+            "online" => tests::online(&folder),
+            "resume" => tests::resume(&folder),
+            "name" => tests::name(&folder),
+            "screens" => tests::screens(&folder),
+            "bubble" => tests::bubble(&folder),
+            _ => {
+                eprintln!("no test called {name}");
+                false
+            }
+        }
+    };
+    let ok = if which == "all" {
+        // Every test runs, even after one fails.
+        let results: Vec<bool> = ["bubble", "name", "resume", "screens", "online"].iter().map(|t| run(t)).collect();
+        results.iter().all(|&ok| ok)
+    } else {
+        run(&which)
+    };
+    std::process::exit(if ok { 0 } else { 1 });
+}

@@ -27,9 +27,10 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
 
 ## Install
-1. Install Python 3.11 or newer, then run `pip install -r requirements.txt`.
-2. Clone this repo into the game folder as `Patches` (next to `FeedingFrenzy.exe`).
-3. Close the game and run `python Patches/tools/patch.py`.
+1. Clone this repo into the game folder as `Patches` (next to `FeedingFrenzy.exe`).
+2. Close the game and run `Patches\bin\ffpatch.exe`.
+
+`bin/` has ready-built copies of the patcher and of `ffmod.dll`, so nothing else needs installing. To build them yourself, install [Rust](https://rustup.rs) (1.100 or newer) and run `cargo build --release` in `Patches`; the built `ffpatch.exe` and `ffmod.dll` are in `target\i686-pc-windows-msvc\release` (both are 32-bit, like the game).
 
 The first run backs up `FFArchive.saf` and `FeedingFrenzy.exe` to `.orig` copies. Every run rebuilds the patched files from those backups, so running it again after an update is safe.
 
@@ -60,24 +61,31 @@ host=192.168.1.20   ; also look for a room at this address
 The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
 ## Tests
-- `python Patches/tools/test_online.py` plays a full room on this PC: it starts six windowed copies of the patched game (in `%TEMP%\ffmod-test`), one creating a room and four joining it from the rooms list, and checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour (and tints its own), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
-- `python Patches/tools/test_name.py` types a new name on the Online screen and picks a colour, and checks that both are kept, that the typing sets off nothing else in the game, and that a restarted game reads them back.
-- `python Patches/tools/test_resume.py` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
-- `python Patches/tools/test_screens.py` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens (in `%TEMP%\ffmod-screens`).
-- `python Patches/tools/check_bubble.py` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
+`fftest` (built with the rest, a copy is in `bin/`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `Patches\bin\fftest.exe <test>`:
+
+- `online` plays a full room: six copies, one creating a room and four joining it from the rooms list. It checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour (and tints its own), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
+- `name` types a new name on the Online screen and picks a colour, and checks that both are kept, that the typing sets off nothing else in the game, and that a restarted game reads them back.
+- `resume` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
+- `screens` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens.
+- `bubble` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
+- `all` runs them all.
+
+`cargo test` checks the archive reader and writer.
 
 ## Uninstall
-Close the game and run `python Patches/tools/patch.py --restore`, or copy the `.orig` files back over `FFArchive.saf` and `FeedingFrenzy.exe`.
+Close the game and run `Patches\bin\ffpatch.exe --restore`, or copy the `.orig` files back over `FFArchive.saf` and `FeedingFrenzy.exe`.
 
 ## How it works
-The game keeps its menus, art and settings in `FFArchive.saf`, and refuses to start if a file in it has been changed. Each file, and the archive's table of contents, carries an MD5 hash started from a state seeded with `FFAS` instead of the standard one, so an edited archive needs new hashes. [`tools/saf.py`](tools/saf.py) reads and writes the archive with those hashes; the format is described at the top of that file.
+The game keeps its menus, art and settings in `FFArchive.saf`, and refuses to start if a file in it has been changed. Each file, and the archive's table of contents, carries an MD5 hash started from a state seeded with `FFAS` instead of the standard one, so an edited archive needs new hashes. [`crates/saf`](crates/saf/src/lib.rs) reads and writes the archive with those hashes; the format is described at the top of that file.
 
-- [`tools/bubble.py`](tools/bubble.py) draws the Online bubble. The bubble labels use a typeface that ships nowhere else, so the label is built from letters cut out of the Game Options and High Scores bubbles (the n is the h of "High" with its tall stem cut down), set on the Game Options bubble with its label painted out. Every other pixel is the game's own.
-- [`tools/check_bubble.py`](tools/check_bubble.py) proves the method: it takes the Game Options bubble apart the same way, puts "Game Options" back together from the cut letters, and compares it with the game's file (it matches pixel for pixel).
-- [`tools/widescreen.py`](tools/widescreen.py) makes the game draw 854 × 480. Five places in the exe still assumed a 640-wide screen: the screen size itself, the mouse's play area (leaving it paused the game), the screen's middle (camera, stage messages, which way new fish swim), the player fish's camera size (it also sized the backgrounds' parallax), and the HUD meters' positions. In the archive, worlds of 800 × 600 are scaled up as a whole to 854 wide, nothing stretched out of shape; the menu shows the whole SunkenTreasure ocean its old background was cut from; screens built for 640 are moved to the middle; and the HUD bar is widened with its own repeating pattern, rebuilt from the bar itself.
-- [`tools/online.py`](tools/online.py) adds the online pop-ups (Online, the rooms list, the room for the host and for the players) to the archive, in the style of Game Options and with the game's own buttons, and a few bytes to the exe that load `ffmod.dll` before the game starts. The game's button font only has the letters its own buttons use, so the new buttons say Create, Connect, Ok, Go and Back.
-- [`mod/`](mod/) is `ffmod.dll` (C++, built with `mod\build.bat`; a built copy is in [`bin/`](bin/)). It replaces three of the game's virtual functions: the menu's action handler, which gains the online actions and starts everyone's race together; the stage screens' action handler, so Continue starts everyone waiting on that stage; and the display's present, which runs the room and draws the rooms list, the players, the other fish and the standings over each frame, in the game's own fonts and with the game's own fish art. Networking is plain Winsock: rooms answer a UDP question sent to every network the PC is on, and in a room each player keeps one TCP connection to the host, who passes on everyone's position and score.
-- [`tools/patch.py`](tools/patch.py) adds the Online bubble to `config/mainmenu.xml`, applies widescreen and online play, and writes the patched archive and exe.
+Everything is Rust, in four crates: `saf` (the archive), `ffpatch` (the patcher), `ffmod` (the DLL) and `fftest` (the tests).
+
+- [`crates/ffpatch/src/bubble.rs`](crates/ffpatch/src/bubble.rs) draws the Online bubble. The bubble labels use a typeface that ships nowhere else, so the label is built from letters cut out of the Game Options and High Scores bubbles (the n is the h of "High" with its tall stem cut down), set on the Game Options bubble with its label painted out. Every other pixel is the game's own.
+- `fftest bubble` proves the method: it takes the Game Options bubble apart the same way, puts "Game Options" back together from the cut letters, and compares it with the game's file (it matches pixel for pixel).
+- [`widescreen.rs`](crates/ffpatch/src/widescreen.rs) makes the game draw 854 × 480. Five places in the exe still assumed a 640-wide screen: the screen size itself, the mouse's play area (leaving it paused the game), the screen's middle (camera, stage messages, which way new fish swim), the player fish's camera size (it also sized the backgrounds' parallax), and the HUD meters' positions. In the archive, worlds of 800 × 600 are scaled up as a whole to 854 wide, nothing stretched out of shape; the menu shows the whole SunkenTreasure ocean its old background was cut from; screens built for 640 are moved to the middle; and the HUD bar is widened with its own repeating pattern, rebuilt from the bar itself.
+- [`online.rs`](crates/ffpatch/src/online.rs) adds the online pop-ups (Online with the name box and fish colours, the rooms list, the room for the host and for the players) to the archive, in the style of Game Options and with the game's own buttons, and a few bytes to the exe that load `ffmod.dll` before the game starts. The game's button font only has the letters its own buttons use, so the new buttons say Create, Connect, Ok, Go and Back.
+- [`crates/ffmod`](crates/ffmod/src/lib.rs) is `ffmod.dll`. It replaces four of the game's virtual functions: the menu's action handler, which gains the online actions and starts everyone's race together; the stage screens' action handler, so Continue starts everyone waiting on that stage; the player fish's art loader, which hands the game's own colour filter our tint in an online room; and the display's present, which runs the room and draws the rooms list, the players, the other fish and the standings over each frame, in the game's own fonts and with the game's own fish art. Rooms answer a UDP question sent to every network the PC is on, and in a room each player keeps one TCP connection to the host, who passes on everyone's position and score.
+- [`ffpatch`](crates/ffpatch/src/lib.rs) adds the Online bubble to `config/mainmenu.xml`, applies widescreen and online play, and writes the patched archive and exe.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 

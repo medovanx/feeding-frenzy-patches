@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+- Everything is Rust now (1.100, edition 2024): `ffpatch.exe` replaces the Python tools, `ffmod.dll` is the same DLL rewritten, and `fftest.exe` runs the tests. Players no longer need Python: `bin/` has ready-built copies.
+- The patched game is the same: the patcher builds the same XML, exe bytes and art (the Online bubble within a few levels on a few pixels, the HUD bar within 3 levels from a different JPEG decoder), and the DLL speaks the same protocol.
+- `cargo test` checks the archive reader and writer.
+
 ## 0.6.0
 - Name and fish colour: the Online screen has a name box (click it, type, Enter) and nine colours (the first keeps the fish as drawn). Both are kept in `ffmod.ini`.
 - Your fish is your colour in your own game (the game's own colour filter, given our tint) and in everyone else's, and names are written in their player's colour in the room, over the fish and in the standings.

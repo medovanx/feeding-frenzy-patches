@@ -1,0 +1,221 @@
+//! Addresses and helpers for FeedingFrenzy.exe (GameHouse build, 2005-07-18, no ASLR).
+//! Every address here was found in Ghidra; see docs/reverse-engineering.md.
+
+use std::ffi::c_void;
+
+/// The game's std::string (MSVC 7.1 layout, 28 bytes): a buffer or a pointer at +4.
+#[repr(C)]
+pub struct Str {
+    alloc: u32,
+    buf: [u8; 16],
+    size: u32,
+    res: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Str>() == 28);
+
+impl Str {
+    pub fn as_string(&self) -> String {
+        let n = self.size as usize;
+        let bytes = if self.res < 16 {
+            &self.buf[..n.min(16)]
+        } else {
+            let p = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as *const u8;
+            if p.is_null() {
+                return String::new();
+            }
+            // SAFETY: the game's string points at `size` bytes.
+            unsafe { std::slice::from_raw_parts(p, n) }
+        };
+        saf::latin1(bytes)
+    }
+}
+
+pub type Obj = *mut c_void;
+
+// Game functions.
+type StrAssignFn = unsafe extern "thiscall" fn(*mut Str, *const u8, usize) -> Obj; // 0x403b70
+type FreeFn = unsafe extern "C" fn(Obj); // 0x462dad
+type AllocFn = unsafe extern "C" fn(usize) -> Obj; // 0x462421
+type ScreenCtorFn = unsafe extern "thiscall" fn(Obj, i32) -> Obj; // 0x44b530
+type ShowScreenFn = unsafe extern "thiscall" fn(Obj, Obj, f32); // 0x42ba60
+type SetListenerFn = unsafe extern "thiscall" fn(Obj, Obj); // 0x44aa80
+pub type ActionFn = unsafe extern "thiscall" fn(Obj, Str); // 0x42f190
+pub type PresentFn = unsafe extern "thiscall" fn(Obj); // 0x474db0
+type StartGameFn = unsafe extern "thiscall" fn(Obj, i32, i32); // 0x42ee90
+pub type SetAnimPathFn = unsafe extern "thiscall" fn(Obj, Str); // 0x414af0
+pub type SetFilterFn = unsafe extern "thiscall" fn(Obj, Obj); // 0x4070a0
+pub type FilterCtorFn = unsafe extern "thiscall" fn(Obj, i32) -> Obj; // 0x448960
+
+unsafe fn func<T>(addr: usize) -> T {
+    // SAFETY: the caller names a function of the game with this signature.
+    unsafe { std::mem::transmute_copy(&addr) }
+}
+
+pub const APP_PTR: usize = 0x4c0880; // the App object
+pub const ACTION_SLOT: usize = 0x4a663c; // vtable slot: App::onAction(std::string)
+pub const PRESENT_SLOT: usize = 0x4ab978; // vtable slot: DDrawDisplay::present()
+pub const STAGE_ACTION_SLOT: usize = 0x4a5bc4; // vtable slot: StageScreen::onAction(std::string)
+const SCREEN_SIZE: usize = 0x154; // size of a plain XML screen object
+// The player fish (PlayerFish, vtable 0x4a2910, made by 0x417530 from its config):
+pub const PLAYER_ANIM_PATH_SLOT: usize = 0x4a2910 + 0xe8; // setAnimPath(std::string) 0x414af0: loads its art
+pub const SET_FILTER_SLOT: usize = 0x1f0; // setColorFilter(filter*) 0x4070a0, called before setAnimPath
+// The colour filter an hsvOffset makes: 0x28 bytes, constructed with 0x448960(obj, 1);
+// its first virtual function recolours one pixel: (x?, y?, r, g, b, a, &r, &g, &b, &a).
+pub const FILTER_SIZE: usize = 0x28;
+pub const FILTER_CTOR: usize = 0x448960;
+
+// App fields.
+const APP_STATE: usize = 0x54; // 4 = playing a stage
+const APP_STAGE: usize = 0x20; // the stage manager while playing
+const APP_SCORE: usize = 0x58; // the score keeper (see 0x4356a0): lives, score, two more ints, then the mode
+pub const KEEPER_INTS: usize = 5; // what a saved race keeps of it: lives, score, +8, +0xc (6000 at start), +0x10
+pub const KEEPER_MODE: usize = 0x14;
+pub const APP_STAGE_INDEX: usize = 0x1e4; // the stage being played, as an index in the stage manifest
+// Stage manager fields.
+pub const STAGE_PLAYER: usize = 0x128;
+pub const STAGE_LAYER: usize = 0x124; // the layer the fish swim in; its +0x2c/+0x30 is the scroll
+pub const STAGE_NAME: usize = 0x1ec; // std::string: "Stage 1: Small Fish, Small Pond"
+// Fish (and layer) fields.
+pub const POS_X: usize = 0x2c;
+pub const POS_Y: usize = 0x30;
+pub const SCALE_X: usize = 0x3c;
+pub const SCALE_Y: usize = 0x40; // scaleX < 0: facing right
+// Display fields.
+pub const BACK_SURFACE: usize = 0x50; // IDirectDrawSurface*
+
+/// Read a field of a game object.
+pub fn field<T: Copy>(obj: Obj, off: usize) -> T {
+    // SAFETY: obj is a live game object with a T at `off` (see the offsets above).
+    unsafe { ((obj as *const u8).add(off) as *const T).read_unaligned() }
+}
+
+pub fn app() -> Obj {
+    // SAFETY: a global of the exe.
+    unsafe { *(APP_PTR as *const Obj) }
+}
+
+/// Make a game string (allocated by the game, so the game may free it).
+pub fn make_str(s: &str) -> Str {
+    let mut out = Str { alloc: 0, buf: [0; 16], size: 0, res: 15 };
+    let b = saf::to_latin1(s);
+    // SAFETY: the game's std::string assign.
+    unsafe { func::<StrAssignFn>(0x403b70)(&mut out, b.as_ptr(), b.len()) };
+    out
+}
+
+pub fn destroy_str(s: Str) {
+    if s.res >= 16 {
+        let p = u32::from_le_bytes([s.buf[0], s.buf[1], s.buf[2], s.buf[3]]) as Obj;
+        if !p.is_null() {
+            // SAFETY: the game allocated it.
+            unsafe { func::<FreeFn>(0x462dad)(p) };
+        }
+    }
+}
+
+pub fn alloc(n: usize) -> Obj {
+    // SAFETY: the game's operator new.
+    unsafe { func::<AllocFn>(0x462421)(n) }
+}
+
+pub fn show_screen(screen: Obj, fade: f32) {
+    // SAFETY: App::showScreen.
+    unsafe { func::<ShowScreenFn>(0x42ba60)(app(), screen, fade) }
+}
+
+pub fn hide_screen(screen: Obj, fade: f32) {
+    // SAFETY: App::hideScreen.
+    unsafe { func::<ShowScreenFn>(0x42baf0)(app(), screen, fade) }
+}
+
+/// Start a game (mode 0 normal, 1 time attack) at a stage (index in the stage manifest):
+/// resets the score keeper, sets the mode and loads the stage start screen.
+pub fn start_game(mode: i32, stage: i32) {
+    // SAFETY: App::startGame.
+    unsafe { func::<StartGameFn>(0x42ee90)(app(), mode, stage) }
+}
+
+pub fn filter_ctor() -> FilterCtorFn {
+    // SAFETY: the colour filter's constructor.
+    unsafe { func(FILTER_CTOR) }
+}
+
+/// The current stage manager, or null when not playing.
+pub fn stage() -> Obj {
+    let a = app();
+    if a.is_null() {
+        return std::ptr::null_mut();
+    }
+    let state: i32 = field(a, APP_STATE);
+    if state != 4 && state < 0xb {
+        return std::ptr::null_mut();
+    }
+    field(a, APP_STAGE)
+}
+
+pub fn player() -> Obj {
+    let st = stage();
+    if st.is_null() { st } else { field(st, STAGE_PLAYER) }
+}
+
+pub fn stage_name() -> String {
+    let st = stage();
+    if st.is_null() {
+        return String::new();
+    }
+    // SAFETY: the stage manager's name string.
+    unsafe { (*((st as *const u8).add(STAGE_NAME) as *const Str)).as_string() }
+}
+
+pub fn keeper() -> *mut i32 {
+    let a = app();
+    if a.is_null() { std::ptr::null_mut() } else { field(a, APP_SCORE) }
+}
+
+pub fn score() -> i32 {
+    let k = keeper();
+    if k.is_null() { 0 } else { field(k as Obj, 4) }
+}
+
+/// Load an XML screen the way the game loads its own (see App::init at 0x42e509).
+pub fn load_screen(xml_path: &str) -> Obj {
+    // SAFETY: the same steps as App::init: allocate, construct, run the virtual base's
+    // init, load the XML, and make the App listen to its buttons.
+    unsafe {
+        let obj = alloc(SCREEN_SIZE);
+        if obj.is_null() {
+            return obj;
+        }
+        let obj = func::<ScreenCtorFn>(0x44b530)(obj, 1);
+        let o = obj as *mut u8;
+        let vbtable = *(o.add(4) as *const *const i32);
+        let vbase = o.add(4).offset(*vbtable.add(1) as isize) as Obj;
+        let init: unsafe extern "thiscall" fn(Obj) = **(vbase as *const *const unsafe extern "thiscall" fn(Obj));
+        init(vbase);
+        let load: unsafe extern "thiscall" fn(Obj, Str) = *(*(obj as *const *const usize)).add(0xf0 / 4).cast();
+        load(obj, make_str(xml_path)); // the game frees the string
+        func::<SetListenerFn>(0x44aa80)(obj, (app() as *mut u8).add(0xc) as Obj);
+        obj
+    }
+}
+
+/// Replace a vtable slot; returns what was there.
+pub fn swap_slot(slot: usize, f: usize) -> usize {
+    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    // SAFETY: slot is a vtable entry of the exe; it is made writable for the swap.
+    unsafe {
+        let mut old = 0;
+        VirtualProtect(slot as *const c_void, 4, PAGE_READWRITE, &mut old);
+        let prev = *(slot as *const usize);
+        *(slot as *mut usize) = f;
+        VirtualProtect(slot as *const c_void, 4, old, &mut old);
+        prev
+    }
+}
+
+/// The function in an object's vtable at byte offset `off`.
+pub fn virtual_fn(obj: Obj, off: usize) -> usize {
+    // SAFETY: obj is a live game object.
+    unsafe { *(*(obj as *const *const usize)).add(off / 4) }
+}

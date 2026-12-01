@@ -1,0 +1,1394 @@
+//! ffmod.dll: online play for Feeding Frenzy.
+//!
+//! FeedingFrenzy.exe (patched by ffpatch) loads this DLL before it starts. The DLL hooks
+//! four virtual functions by replacing their vtable slots (and wraps the window's
+//! procedure to catch the keys while a name is typed):
+//!
+//! - `App::onAction(std::string)`: menu buttons; adds the "online*" actions (rooms,
+//!   lobby, name and colour) and starts everyone in a room together
+//! - `StageScreen::onAction`: Continue on a stage start screen starts everyone waiting there
+//! - `PlayerFish::setAnimPath`: in a room, your fish's art is loaded in your fish colour
+//! - `DDrawDisplay::present()`: every frame; runs the room and draws the other players'
+//!   fish and the standings over the picture just before it is shown
+//!
+//! Everything here runs on the game's one thread, except the network threads (net.rs) and
+//! the sprite loaders (sprites.rs), which keep their own state behind locks.
+
+#![allow(clippy::missing_safety_doc)]
+
+mod archive;
+mod game;
+mod log;
+mod net;
+mod sprites;
+
+use game::{Obj, Str, field};
+use sprites::{Color, rgb};
+use std::cell::UnsafeCell;
+use std::collections::BTreeMap;
+use std::ffi::{CString, c_void};
+use std::path::PathBuf;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::WindowsProgramming::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// ---- state ----------------------------------------------------------------------------
+
+/// Fish colours, as on the Online screen (crates/ffpatch online.rs COLORS): 0 is the fish
+/// as the game draws it, the others tint it. Saved in ffmod.ini, [online] color=.
+const COLORS: [Color; 9] = [
+    0,
+    rgb(235, 64, 52),
+    rgb(255, 150, 40),
+    rgb(250, 222, 60),
+    rgb(90, 210, 80),
+    rgb(40, 205, 200),
+    rgb(60, 125, 255),
+    rgb(165, 95, 240),
+    rgb(255, 110, 190),
+];
+const COLOR_NAMES: [&str; 9] = ["As drawn", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"];
+
+const GOLD: Color = rgb(255, 236, 140);
+const WHITE: Color = rgb(255, 255, 255);
+const GREEN: Color = rgb(190, 255, 190);
+const AMBER: Color = rgb(255, 225, 170);
+const INFO_FONT: &str = "resources/menus/infoText14.xml";
+const HUD_FONT: &str = "resources/hud/textFont.xml";
+const NAME_MAX: usize = 16;
+
+/// The pop-ups, made by ffpatch. Only one is shown at a time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    None,
+    Online,
+    Rooms,
+    LobbyHost,
+    LobbyHostSaved,
+    LobbyGuest,
+    LobbyReady,
+}
+
+impl Screen {
+    fn file(self) -> &'static str {
+        match self {
+            Screen::None => "",
+            Screen::Online => "config\\onlineScreen.xml",
+            Screen::Rooms => "config\\onlineRooms.xml",
+            Screen::LobbyHost => "config\\onlineLobbyHost.xml",
+            Screen::LobbyHostSaved => "config\\onlineLobbyHostSaved.xml",
+            Screen::LobbyGuest => "config\\onlineLobbyGuest.xml",
+            Screen::LobbyReady => "config\\onlineLobbyReady.xml",
+        }
+    }
+    fn is_host_lobby(self) -> bool {
+        matches!(self, Screen::LobbyHost | Screen::LobbyHostSaved)
+    }
+}
+
+/// Each player's game keeps where they got to in their last online race (ffmod.ini,
+/// [race]): the stage and the score keeper as that stage began. The host's Saved Race
+/// starts everyone at the host's saved stage, each with their own saved score and lives.
+#[derive(Clone, Default)]
+struct SavedRace {
+    ok: bool,
+    mode: i32,
+    stage: i32,
+    keeper: [i32; game::KEEPER_INTS],
+    stage_name: String,
+}
+
+/// How one other player's fish is being drawn: where it was last drawn, and when it last
+/// turned or ate (to play those animations).
+#[derive(Default)]
+struct Ghost {
+    last_sx: f32,
+    last_score: i32,
+    turn_at: u32,
+    eat_at: u32,
+    dx: f32,
+    dy: f32,
+    placed: bool,
+    logged: bool,
+    last_log: u32,
+}
+
+struct Mod {
+    dir: PathBuf,
+    ini: CString,
+    name: String,
+    color: i32,
+    host_address: String,
+    auto: String, // FFMOD_AUTO: drive the menus by itself (for the tests)
+    auto_players: usize,
+    auto_start: String,
+    orig_action: usize,
+    orig_stage_action: usize,
+    orig_present: usize,
+    orig_set_anim_path: usize,
+    orig_wnd_proc: isize,
+    wnd_unicode: bool,
+    running_remote: bool, // an action another player asked for is being run
+    first_frame: u32,
+    last_send: u32,
+    toast: String,
+    toast_until: u32,
+    playing: bool, // the local stage is running (the fish has moved)
+    save: SavedRace,
+    screens: [Obj; 7],
+    shown: Screen,
+    rooms_shown: Vec<net::Room>,
+    ready: bool,
+    editing: bool,
+    draft: String,
+    ghosts: BTreeMap<i32, Ghost>,
+    follow_stage: String,
+    follow_since: u32,
+    follow_seen: u32,
+    // WatchStage
+    last_x: f32,
+    last_y: f32,
+    at_start: SavedRace,
+    scores_since: u32,
+    // AutoPilot
+    step: i32,
+    step_at: u32,
+    typing: String,
+    rooms_logged: usize,
+}
+
+struct Global(UnsafeCell<Option<Mod>>);
+// SAFETY: Mod is only touched from the game's thread (and DllMain before it starts).
+unsafe impl Sync for Global {}
+static STATE: Global = Global(UnsafeCell::new(None));
+
+/// The mod's state. Only from the game's thread; never keep the reference across a call
+/// into the game (it may call back into the hooks).
+#[allow(clippy::mut_from_ref)]
+fn st() -> &'static mut Mod {
+    // SAFETY: see Global.
+    unsafe { (*STATE.0.get()).as_mut().expect("ffmod state") }
+}
+
+fn now() -> u32 {
+    unsafe { GetTickCount() }
+}
+
+fn toast(s: &str) {
+    st().toast = s.to_string();
+    st().toast_until = now() + 3000;
+}
+
+const SHARED_ACTIONS: [&str; 2] = ["newGame", "timeGame"];
+
+fn is_shared(a: &str) -> bool {
+    SHARED_ACTIONS.contains(&a)
+}
+
+// ---- ffmod.ini ------------------------------------------------------------------------
+
+fn ini_get(section: &str, key: &str, def: &str) -> String {
+    let (s, k, d) = (CString::new(section).unwrap(), CString::new(key).unwrap(), CString::new(def).unwrap());
+    let mut buf = [0u8; 256];
+    // SAFETY: plain Win32 call with our buffers.
+    let n = unsafe {
+        windows_sys::Win32::System::WindowsProgramming::GetPrivateProfileStringA(
+            s.as_ptr() as _,
+            k.as_ptr() as _,
+            d.as_ptr() as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            st().ini.as_ptr() as _,
+        )
+    };
+    saf::latin1(&buf[..n as usize])
+}
+
+fn ini_int(section: &str, key: &str, def: i32) -> i32 {
+    ini_get(section, key, &def.to_string()).trim().parse().unwrap_or(def)
+}
+
+fn ini_put(section: &str, key: &str, value: &str) {
+    let (s, k) = (CString::new(section).unwrap(), CString::new(key).unwrap());
+    let v = CString::new(saf::to_latin1(value)).unwrap_or_default();
+    // SAFETY: plain Win32 call.
+    unsafe {
+        windows_sys::Win32::System::WindowsProgramming::WritePrivateProfileStringA(
+            s.as_ptr() as _,
+            k.as_ptr() as _,
+            v.as_ptr() as _,
+            st().ini.as_ptr() as _,
+        )
+    };
+}
+
+const KEEPER_KEYS: [&str; game::KEEPER_INTS] = ["lives", "score", "keeper2", "keeper3", "keeper4"];
+
+fn load_save() -> SavedRace {
+    let mut s =
+        SavedRace { stage: ini_int("race", "stage", -1), mode: ini_int("race", "mode", 0), ..Default::default() };
+    for (i, k) in KEEPER_KEYS.iter().enumerate() {
+        s.keeper[i] = ini_int("race", k, 0);
+    }
+    s.stage_name = ini_get("race", "stageName", "");
+    s.ok = s.stage >= 0 && (s.mode == 0 || s.mode == 1) && s.keeper[0] > 0;
+    s
+}
+
+fn write_save(s: &SavedRace) {
+    ini_put("race", "stage", &s.stage.to_string());
+    ini_put("race", "mode", &s.mode.to_string());
+    for (i, k) in KEEPER_KEYS.iter().enumerate() {
+        ini_put("race", k, &s.keeper[i].to_string());
+    }
+    ini_put("race", "stageName", &s.stage_name);
+    st().save = SavedRace { ok: true, ..s.clone() };
+}
+
+// ---- name and fish colour -------------------------------------------------------------
+
+/// A player's name is written in their fish colour (lightened to stay readable).
+fn name_color(color: i32) -> Color {
+    if color <= 0 || color >= COLORS.len() as i32 {
+        return GOLD;
+    }
+    let c = COLORS[color as usize];
+    let up = |v: u8| (v as u32 + (255 - v as u32) * 45 / 100) as u8;
+    rgb(up(sprites::red(c)), up(sprites::green(c)), up(sprites::blue(c)))
+}
+
+/// Typing a name: a click on the name box starts it; Enter, or any button, keeps it; Esc
+/// drops it. The game's window procedure is wrapped to catch the keys meanwhile.
+fn finish_editing(keep: bool) {
+    if !st().editing {
+        return;
+    }
+    st().editing = false;
+    let n = st().draft.trim().to_string();
+    if keep && !n.is_empty() && n != st().name {
+        st().name = n.clone();
+        ini_put("online", "name", &n);
+        log!("name: {n}");
+    }
+}
+
+fn type_char(c: u32) {
+    let draft = &mut st().draft;
+    match c {
+        8 => {
+            draft.pop();
+        }
+        13 => finish_editing(true),
+        27 => finish_editing(false),
+        32..127 if c != '|' as u32 && draft.len() < NAME_MAX && !(c == 32 && draft.is_empty()) => {
+            draft.push(c as u8 as char)
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn key_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if st().editing {
+        if m == WM_CHAR {
+            type_char(wp as u32);
+            return 0;
+        }
+        if m == WM_KEYDOWN || m == WM_KEYUP {
+            return 0; // the game does not see keys meant for the name
+        }
+    }
+    // SAFETY: the window's own procedure.
+    unsafe {
+        let orig = std::mem::transmute::<isize, WNDPROC>(st().orig_wnd_proc);
+        if st().wnd_unicode { CallWindowProcW(orig, w, m, wp, lp) } else { CallWindowProcA(orig, w, m, wp, lp) }
+    }
+}
+
+fn wrap_window() {
+    if st().orig_wnd_proc != 0 {
+        return;
+    }
+    unsafe extern "system" fn first_window(w: HWND, p: LPARAM) -> BOOL {
+        // SAFETY: plain Win32 calls.
+        unsafe {
+            if GetParent(w).is_null() && IsWindowVisible(w) != 0 {
+                *(p as *mut HWND) = w;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut found: HWND = std::ptr::null_mut();
+    // SAFETY: plain Win32 calls; the window belongs to this thread.
+    unsafe {
+        EnumThreadWindows(GetCurrentThreadId(), Some(first_window), &mut found as *mut _ as LPARAM);
+        if found.is_null() {
+            return;
+        }
+        let proc_ = key_proc as *const () as usize as i32;
+        st().wnd_unicode = IsWindowUnicode(found) != 0;
+        st().orig_wnd_proc = if st().wnd_unicode {
+            SetWindowLongW(found, GWL_WNDPROC, proc_)
+        } else {
+            SetWindowLongA(found, GWL_WNDPROC, proc_)
+        } as isize;
+    }
+    log!("keyboard: window wrapped");
+}
+
+fn set_color(c: i32) {
+    if !(0..COLORS.len() as i32).contains(&c) {
+        return;
+    }
+    st().color = c;
+    ini_put("online", "color", &c.to_string());
+    log!("color: {c} ({})", COLOR_NAMES[c as usize]);
+}
+
+// ---- online screens -------------------------------------------------------------------
+
+// Pop-up geometry, as in crates/ffpatch online.rs (the pop-up sits at 92 + 107, 50).
+const POP_X: i32 = 199;
+const POP_Y: i32 = 50;
+const POP_W: i32 = 457;
+const ROW_X: i32 = 38;
+const ROW_Y: i32 = 78;
+const ROW_W: i32 = 380;
+const ROW_STEP: i32 = 44;
+const ROWS: usize = 5;
+const NAME_X: i32 = 128;
+const NAME_Y: i32 = 216;
+const NAME_W: i32 = 270;
+const NAME_H: i32 = 36;
+const SWATCH: i32 = 34;
+const SWATCH_STEP: i32 = 40;
+const SWATCH_Y: i32 = 262;
+const SWATCH_X: i32 = 51;
+
+fn hide_screen() {
+    finish_editing(true);
+    let shown = st().shown;
+    st().shown = Screen::None;
+    let s = if shown == Screen::None { std::ptr::null_mut() } else { st().screens[shown as usize] };
+    if !s.is_null() {
+        game::hide_screen(s, 0.1);
+    }
+}
+
+fn show_screen(s: Screen) {
+    if st().shown == s {
+        return;
+    }
+    if st().screens[s as usize].is_null() {
+        st().screens[s as usize] = game::load_screen(s.file());
+    }
+    let obj = st().screens[s as usize];
+    if obj.is_null() {
+        log!("could not load {}", s.file());
+        return;
+    }
+    hide_screen();
+    game::show_screen(obj, 0.2);
+    st().shown = s;
+    log!("screen: {}", s.file());
+}
+
+fn show_online_home() {
+    match net::role() {
+        net::Role::Host => show_screen(if st().save.ok { Screen::LobbyHostSaved } else { Screen::LobbyHost }),
+        net::Role::Guest => show_screen(if st().ready { Screen::LobbyReady } else { Screen::LobbyGuest }),
+        net::Role::Browsing => show_screen(Screen::Rooms),
+        net::Role::None => show_screen(Screen::Online),
+    }
+}
+
+/// Returns true when the action was handled here and must not reach the game.
+fn on_action(a: &str) -> bool {
+    if a == "onlineName" {
+        if st().editing {
+            finish_editing(true);
+        } else {
+            st().editing = true;
+            st().draft = st().name.clone();
+        }
+        return true;
+    }
+    finish_editing(true); // any other button keeps the name being typed
+    if let Some(n) = a.strip_prefix("onlineColor") {
+        set_color(n.parse().unwrap_or(-1));
+        return true;
+    }
+    match a {
+        "online" => {
+            show_online_home();
+            return true;
+        }
+        "onlineHost" => {
+            net::host_start(&st().name, st().color);
+            show_online_home();
+            return true;
+        }
+        "onlineJoin" => {
+            net::browse_start(&st().name, st().color, &st().host_address);
+            st().rooms_shown.clear();
+            show_screen(Screen::Rooms);
+            return true;
+        }
+        "onlineReady" => {
+            net::set_ready();
+            st().ready = true;
+            show_screen(Screen::LobbyReady);
+            return true;
+        }
+        "onlineGoNew" | "onlineGoTime" => {
+            hide_screen();
+            run_action(if a == "onlineGoNew" { "newGame" } else { "timeGame" });
+            return true;
+        }
+        "onlineGoSaved" => {
+            if st().save.ok {
+                run_action(&format!("resume|{}|{}", st().save.mode, st().save.stage));
+            }
+            return true;
+        }
+        "onlineLeave" => {
+            net::stop();
+            st().ready = false;
+            show_screen(Screen::Online);
+            return true;
+        }
+        "onlineBack" => {
+            hide_screen();
+            return true;
+        }
+        _ => {}
+    }
+    if let Some(i) = a.strip_prefix("onlineRoom") {
+        let i: usize = i.parse().unwrap_or(usize::MAX);
+        if let Some(room) = st().rooms_shown.get(i).cloned() {
+            log!("joining {} at {}", room.name, room.address);
+            st().ready = false;
+            net::join_room(&room);
+            show_screen(Screen::LobbyGuest);
+        }
+        return true;
+    }
+    if net::connected() && is_shared(a) && !st().running_remote {
+        if net::role() == net::Role::Guest {
+            toast(&format!("{} (the host) starts the race", net::host_name()));
+            return true;
+        }
+        net::set_racing(true);
+        net::send_action(a);
+    }
+    if is_shared(a) {
+        hide_screen();
+    }
+    false
+}
+
+unsafe extern "fastcall" fn action_hook(this: Obj, _edx: Obj, action: Str) {
+    let a = action.as_string();
+    log!("action: {a}{}", if st().running_remote { " (from another player)" } else { "" });
+    if on_action(&a) {
+        game::destroy_str(action);
+        return;
+    }
+    // SAFETY: the game's own handler; it frees the string.
+    unsafe { std::mem::transmute::<usize, game::ActionFn>(st().orig_action)(this, action) }
+}
+
+// The stage screens (stage start, stage complete, game over) report their buttons to
+// their own listener, StageScreen::onAction (0x429c50). It only uses the stage manager
+// it was made for (at +0x14), so another player's click can be run with a stand-in.
+fn is_stage_action(a: &str) -> bool {
+    a == "stageStart" || a == "nextStage"
+}
+
+// Continue on a stage start screen: whoever clicks first starts their own stage, and
+// starts everyone's who is waiting on the same stage's start screen. Nothing else on the
+// stage screens is shared, so no game is ever pulled out of a stage it is playing.
+unsafe extern "fastcall" fn stage_action_hook(this: Obj, _edx: Obj, action: Str) {
+    let a = action.as_string();
+    log!("stage action: {a}{}", if st().running_remote { " (from another player)" } else { "" });
+    if net::connected() && a == "stageStart" && !st().running_remote {
+        net::send_action(&format!("stageStart|{}", game::stage_name()));
+    }
+    // SAFETY: the game's own handler.
+    unsafe { std::mem::transmute::<usize, game::ActionFn>(st().orig_stage_action)(this, action) }
+}
+
+fn run_stage_action(action: &str) {
+    let stage_mgr: Obj = field(game::app(), 0x20);
+    if stage_mgr.is_null() {
+        return;
+    }
+    #[repr(C, align(8))]
+    struct StandIn([u8; 0x40]);
+    let mut stand_in = StandIn([0; 0x40]);
+    stand_in.0[0x14..0x18].copy_from_slice(&(stage_mgr as usize as u32).to_le_bytes());
+    // SAFETY: the handler only reads the stage manager at +0x14.
+    unsafe { stage_action_hook(stand_in.0.as_mut_ptr() as Obj, std::ptr::null_mut(), game::make_str(action)) };
+}
+
+/// The host's Saved Race: everyone starts the host's saved stage, with their own saved
+/// score and lives when they have a saved race in the same mode (a fresh start otherwise).
+fn resume(mode: i32, stage: i32) {
+    if net::role() == net::Role::Host && !st().running_remote {
+        net::set_racing(true);
+        net::send_action(&format!("resume|{mode}|{stage}"));
+    }
+    if st().running_remote && st().playing {
+        log!("not resuming: a stage is being played here");
+        return;
+    }
+    hide_screen();
+    game::start_game(mode, stage);
+    let k = game::keeper();
+    if !k.is_null() && st().save.ok && st().save.mode == mode {
+        // SAFETY: the score keeper's first ints.
+        unsafe { std::ptr::copy_nonoverlapping(st().save.keeper.as_ptr(), k, game::KEEPER_INTS) };
+    }
+    let (score, lives) = if k.is_null() { (0, 0) } else { (field::<i32>(k as Obj, 4), field::<i32>(k as Obj, 0)) };
+    log!("resumed race: mode {mode}, stage {stage}, score {score}, lives {lives}");
+}
+
+/// A Continue from another player that arrived while this game was still loading.
+fn follow_late() {
+    if st().follow_stage.is_empty() {
+        return;
+    }
+    let t = now();
+    if st().playing || t.wrapping_sub(st().follow_since) > 30000 {
+        st().follow_stage.clear();
+        return;
+    }
+    if game::stage_name() != st().follow_stage {
+        st().follow_seen = 0;
+        return;
+    }
+    if st().follow_seen == 0 {
+        st().follow_seen = t;
+    }
+    if t.wrapping_sub(st().follow_seen) < 700 {
+        return; // let the start screen finish appearing
+    }
+    log!("following into {} after loading", st().follow_stage);
+    st().follow_stage.clear();
+    st().follow_seen = 0;
+    st().running_remote = true;
+    run_stage_action("stageStart");
+    st().running_remote = false;
+}
+
+fn run_action(action: &str) {
+    if let Some(rest) = action.strip_prefix("resume|") {
+        let mut it = rest.split('|').map(|v| v.parse::<i32>());
+        if let (Some(Ok(mode)), Some(Ok(stage))) = (it.next(), it.next())
+            && (mode == 0 || mode == 1)
+            && (0..100).contains(&stage)
+        {
+            resume(mode, stage);
+        }
+        return;
+    }
+    if let Some(stage) = action.strip_prefix("stageStart|") {
+        // Another player continued into a stage: follow only from that stage's start screen.
+        let here = game::stage_name();
+        if !st().playing && here == stage {
+            run_stage_action("stageStart");
+        } else if !st().playing && here.is_empty() {
+            // Still loading (a slow PC): follow once this stage's start screen is up.
+            st().follow_stage = stage.to_string();
+            st().follow_since = now();
+            log!("will follow into {stage} once it has loaded");
+        } else {
+            log!("not following into {stage} (here: {here}, {})", if st().playing { "playing" } else { "not playing" });
+        }
+        return;
+    }
+    if is_stage_action(action) {
+        run_stage_action(action);
+        return;
+    }
+    // SAFETY: the App's listener interface is at +0xc.
+    unsafe { action_hook((game::app() as *mut u8).add(0xc) as Obj, std::ptr::null_mut(), game::make_str(action)) };
+}
+
+// ---- drawing --------------------------------------------------------------------------
+
+fn format_score(v: i32) -> String {
+    let s = v.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if v < 0 { format!("-{out}") } else { out }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Text in one of the game's own fonts. align: 0 left, 1 centre, 2 right.
+fn text(dc: HDC, font: &str, mut x: i32, y: i32, s: &str, tint: Color, align: i32, alpha: u8) {
+    let Some(f) = sprites::font(font) else { return };
+    let w = sprites::text_width(f, s);
+    if align == 1 {
+        x -= w / 2;
+    }
+    if align == 2 {
+        x -= w;
+    }
+    sprites::draw_string(dc, f, x, y, s, tint, alpha);
+}
+
+fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
+    let r = &rf.state;
+    let stage = game::stage();
+    if stage.is_null() {
+        return;
+    }
+    let species = archive::species_for_stage(&r.stage_name());
+    let Some(swim) = sprites::anim(&species, "swim").filter(|s| !s.is_empty()) else { return };
+    let turn = sprites::anim(&species, "turn").unwrap_or_default();
+    let eat = sprites::anim(&species, "eat").unwrap_or_default();
+    let layer: Obj = field(stage, game::STAGE_LAYER);
+    let (ox, oy) =
+        if layer.is_null() { (0.0, 0.0) } else { (field::<f32>(layer, game::POS_X), field::<f32>(layer, game::POS_Y)) };
+
+    // Play the game's turn animation when the fish changes direction, and its eat
+    // animation when that player's score goes up; swim otherwise.
+    let t = now();
+    let g = st().ghosts.entry(rf.id).or_default();
+    if g.last_sx != 0.0 && (g.last_sx < 0.0) != (r.sx < 0.0) {
+        g.turn_at = t;
+    }
+    if r.score > g.last_score && g.placed {
+        g.eat_at = t;
+    }
+    g.last_sx = r.sx;
+    g.last_score = r.score;
+    let (set, started) = if !eat.is_empty() && t.wrapping_sub(g.eat_at) < eat.len() as u32 * 33 {
+        (&eat, g.eat_at)
+    } else if !turn.is_empty() && t.wrapping_sub(g.turn_at) < turn.len() as u32 * 33 {
+        (&turn, g.turn_at)
+    } else {
+        (&swim, 0)
+    };
+    let idx = if started != 0 {
+        (t.wrapping_sub(started) / 33) as usize % set.len()
+    } else {
+        (t.wrapping_add(rf.id as u32 * 170) / 33) as usize % set.len()
+    };
+    let mut fr = set[idx];
+    if rf.color > 0 && (rf.color as usize) < COLORS.len() {
+        fr = sprites::tinted(fr, COLORS[rf.color as usize]);
+    }
+    let s = if r.sy.abs() > 0.01 { r.sy.abs() } else { 0.4 };
+    let (w, h) = ((fr.w as f32 * s) as i32, (fr.h as f32 * s) as i32);
+    // Ease towards the last position received (updates come 20 times a second).
+    if !g.placed || (r.x - g.dx).abs() > 150.0 || (r.y - g.dy).abs() > 150.0 {
+        g.dx = r.x;
+        g.dy = r.y;
+        g.placed = true;
+    } else {
+        g.dx += (r.x - g.dx) * 0.35;
+        g.dy += (r.y - g.dy) * 0.35;
+    }
+    let (cx, cy) = ((g.dx + ox) as i32, (g.dy + oy) as i32);
+    let first = !g.logged;
+    g.logged = true;
+    let log_now = t.wrapping_sub(g.last_log) > 2000;
+    if log_now {
+        g.last_log = t;
+    }
+    sprites::draw_frame(dc, &fr, r.sx < 0.0, cx, cy, w, h, 170);
+    text(dc, INFO_FONT, cx, cy - h / 2 - 20, &rf.name, name_color(rf.color), 1, 255);
+    if first {
+        log!("drawing {}'s fish ({} at {:.0},{:.0}, colour {})", rf.name, r.stage_name(), r.x, r.y, rf.color);
+    }
+    if log_now {
+        log!("fish of {} at {:.0},{:.0}", rf.name, r.x, r.y);
+    }
+}
+
+fn short_stage(s: &str) -> String {
+    s.split(':').next().unwrap_or(s).to_string() // "Stage 3"
+}
+
+/// The race standings at the top right, under the HUD: everyone's score, best first.
+fn draw_standings(dc: HDC, others: &[net::RemoteFish]) {
+    struct Line {
+        name: String,
+        stage: String,
+        score: i32,
+        me: bool,
+        color: i32,
+    }
+    let here = game::stage_name();
+    let mut lines =
+        vec![Line { name: st().name.clone(), stage: String::new(), score: game::score(), me: true, color: st().color }];
+    for o in others.iter().filter(|o| o.age_ms < 5000) {
+        let theirs = o.state.stage_name();
+        let stage = if !theirs.is_empty() && here != theirs { short_stage(&theirs) } else { String::new() };
+        lines.push(Line { name: o.name.clone(), stage, score: o.state.score, me: false, color: o.color });
+    }
+    if lines.len() < 2 {
+        return;
+    }
+    lines.sort_by_key(|l| std::cmp::Reverse(l.score)); // stable: ties keep their order
+    for (i, l) in lines.iter().enumerate() {
+        let stage = if l.stage.is_empty() { String::new() } else { format!(" ({})", l.stage) };
+        let line = format!("{}. {}{stage}: {}", i + 1, l.name, format_score(l.score));
+        let tint = if l.me && l.color == 0 { WHITE } else { name_color(l.color) };
+        text(dc, HUD_FONT, 842, 80 + i as i32 * 22, &line, tint, 2, 255);
+    }
+}
+
+fn draw_rooms(dc: HDC) {
+    let mut rooms = net::rooms();
+    rooms.truncate(ROWS);
+    if rooms.len() != st().rooms_logged {
+        log!("rooms listed: {}", rooms.len());
+        st().rooms_logged = rooms.len();
+    }
+    st().rooms_shown = rooms.clone();
+    if rooms.is_empty() {
+        text(dc, INFO_FONT, POP_X + POP_W / 2, POP_Y + ROW_Y + 2 * ROW_STEP + 10, &net::status(), WHITE, 1, 255);
+        return;
+    }
+    for (i, r) in rooms.iter().enumerate() {
+        let (x, y) = (POP_X + ROW_X, POP_Y + ROW_Y + i as i32 * ROW_STEP);
+        text(dc, HUD_FONT, x + 14, y + 7, &r.name, WHITE, 0, 255);
+        let full = r.players >= r.max;
+        let right = format!("{}{} / {} players", if r.racing { "racing, " } else { "" }, r.players, r.max);
+        text(
+            dc,
+            INFO_FONT,
+            x + ROW_W - 14,
+            y + 10,
+            if full { "full" } else { &right },
+            if full { rgb(255, 170, 150) } else { GOLD },
+            2,
+            255,
+        );
+    }
+}
+
+fn draw_lobby(dc: HDC) {
+    let roster = net::roster();
+    let cx = POP_X + POP_W / 2;
+    if !net::connected() {
+        text(dc, INFO_FONT, cx, POP_Y + 140, &net::status(), WHITE, 1, 255);
+        return;
+    }
+    let room = roster.first().map(|p| format!("{}'s room", p.name)).unwrap_or_default();
+    text(
+        dc,
+        INFO_FONT,
+        cx,
+        POP_Y + 44,
+        &format!("{room}  -  {} of {} players", roster.len(), net::MAX_PLAYERS),
+        WHITE,
+        1,
+        255,
+    );
+    let me = net::my_id();
+    for i in 0..net::MAX_PLAYERS {
+        let (y, x) = (POP_Y + 74 + i as i32 * 30, POP_X + 70);
+        let Some(p) = roster.get(i) else {
+            text(dc, HUD_FONT, x, y, "Open", WHITE, 0, 90);
+            continue;
+        };
+        let you = if p.id == me { " (you)" } else { "" };
+        text(
+            dc,
+            HUD_FONT,
+            x,
+            y,
+            &format!("{}{you}", p.name),
+            if p.id == me && p.color == 0 { WHITE } else { name_color(p.color) },
+            0,
+            255,
+        );
+        let (tag, tint) = if p.id == 0 {
+            ("Host", GOLD)
+        } else if p.ready {
+            ("Ready", GREEN)
+        } else {
+            ("Not ready", rgb(200, 200, 200))
+        };
+        text(dc, INFO_FONT, POP_X + POP_W - 70, y + 3, tag, tint, 2, 255);
+    }
+    let ready = roster.iter().filter(|p| p.id != 0 && p.ready).count();
+    let shown = st().shown;
+    let host = net::host_name();
+    if shown == Screen::LobbyGuest {
+        text(
+            dc,
+            INFO_FONT,
+            cx,
+            POP_Y + 240,
+            &format!("Click Ok when you're ready. {host} starts the race."),
+            WHITE,
+            1,
+            255,
+        );
+    }
+    if shown == Screen::LobbyReady {
+        text(
+            dc,
+            INFO_FONT,
+            cx,
+            POP_Y + 240,
+            &format!("You're ready. Waiting for {host} to start the race..."),
+            GREEN,
+            1,
+            255,
+        );
+    }
+    let save = st().save.clone();
+    let saved = if save.ok {
+        format!(
+            "{}{}, {} points",
+            short_stage(&save.stage_name),
+            if save.mode == 1 { " (Time Attack)" } else { "" },
+            format_score(save.keeper[1])
+        )
+    } else {
+        String::new()
+    };
+    if matches!(shown, Screen::LobbyGuest | Screen::LobbyReady) && save.ok {
+        text(dc, INFO_FONT, cx, POP_Y + 266, &format!("Your saved race: {saved}"), GOLD, 1, 255);
+    }
+    if shown == Screen::LobbyHostSaved {
+        text(dc, INFO_FONT, POP_X + 228, POP_Y + 302, &saved, GOLD, 1, 255);
+    }
+    if shown.is_host_lobby() && roster.len() > 1 {
+        let all = ready == roster.len() - 1;
+        text(
+            dc,
+            INFO_FONT,
+            POP_X + 60,
+            POP_Y + 342,
+            &format!("{ready} of {} ready", roster.len() - 1),
+            if all { GREEN } else { WHITE },
+            0,
+            255,
+        );
+    }
+}
+
+/// The Online screen's name box (with a caret while typing) and the chosen fish colour.
+fn draw_name_and_color(dc: HDC) {
+    let f = sprites::font(HUD_FONT);
+    let x = POP_X + NAME_X + 14;
+    let y = POP_Y + NAME_Y + (NAME_H - f.map_or(16, |f| f.height)) / 2;
+    let shown = if st().editing { st().draft.clone() } else { st().name.clone() };
+    text(dc, HUD_FONT, x, y, &shown, name_color(st().color), 0, 255);
+    let width = f.map_or(0, |f| sprites::text_width(f, &shown));
+    // SAFETY: plain GDI on the back surface's DC.
+    unsafe {
+        if st().editing {
+            if (now() / 500).is_multiple_of(2) {
+                let cx = x + width + 2;
+                let caret =
+                    RECT { left: cx, top: POP_Y + NAME_Y + 8, right: cx + 2, bottom: POP_Y + NAME_Y + NAME_H - 8 };
+                FillRect(dc, &caret, GetStockObject(WHITE_BRUSH) as HBRUSH);
+            }
+        } else {
+            let hint = "click to change";
+            let hint_left =
+                POP_X + NAME_X + NAME_W - 12 - sprites::font(INFO_FONT).map_or(0, |i| sprites::text_width(i, hint));
+            if x + width < hint_left - 12 {
+                text(dc, INFO_FONT, POP_X + NAME_X + NAME_W - 12, POP_Y + NAME_Y + 11, hint, WHITE, 2, 110);
+            }
+        }
+        // A white ring around the chosen colour, and its name underneath.
+        let (sx, sy) = (POP_X + SWATCH_X + st().color * SWATCH_STEP, POP_Y + SWATCH_Y);
+        let pen = CreatePen(PS_SOLID, 2, WHITE);
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, sx - 3, sy - 3, sx + SWATCH + 3, sy + SWATCH + 3);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(pen);
+    }
+    let label = format!("Fish colour: {}", COLOR_NAMES[st().color as usize]);
+    text(dc, INFO_FONT, POP_X + POP_W / 2, POP_Y + SWATCH_Y + SWATCH + 6, &label, name_color(st().color), 1, 255);
+}
+
+fn draw_overlay(display: Obj) {
+    let surf: Obj = field(display, game::BACK_SURFACE);
+    if surf.is_null() {
+        return;
+    }
+    type GetDcFn = unsafe extern "system" fn(Obj, *mut HDC) -> i32;
+    type ReleaseDcFn = unsafe extern "system" fn(Obj, HDC) -> i32;
+    let mut dc: HDC = std::ptr::null_mut();
+    // SAFETY: IDirectDrawSurface::GetDC (vtable +0x44).
+    let ok = unsafe { std::mem::transmute::<usize, GetDcFn>(game::virtual_fn(surf, 0x44))(surf, &mut dc) };
+    if ok < 0 || dc.is_null() {
+        return;
+    }
+    match st().shown {
+        Screen::Online => {
+            let s = net::status();
+            if s != "Not connected" {
+                text(dc, INFO_FONT, 427, 458, &s, AMBER, 1, 255);
+            }
+            draw_name_and_color(dc);
+        }
+        Screen::Rooms => draw_rooms(dc),
+        Screen::LobbyHost | Screen::LobbyHostSaved | Screen::LobbyGuest | Screen::LobbyReady => draw_lobby(dc),
+        Screen::None => {
+            if matches!(net::role(), net::Role::Host | net::Role::Guest) {
+                let n = net::roster().len();
+                let line = if net::connected() {
+                    format!("Online: {n} {} in {}'s room", if n == 1 { "player" } else { "players" }, net::host_name())
+                } else {
+                    net::status()
+                };
+                text(dc, INFO_FONT, 427, 458, &line, if net::connected() { GREEN } else { AMBER }, 1, 255);
+            }
+        }
+    }
+    if !game::stage().is_null() && net::connected() {
+        let others = net::remotes();
+        let here = game::stage_name();
+        for o in &others {
+            if o.age_ms < 2000 && o.state.alive != 0 && here == o.state.stage_name() {
+                draw_ghost(dc, o);
+            }
+        }
+        draw_standings(dc, &others);
+    }
+    if now() < st().toast_until {
+        let t = st().toast.clone();
+        text(dc, HUD_FONT, 427, 226, &t, GOLD, 1, 255);
+    }
+    // SAFETY: IDirectDrawSurface::ReleaseDC (vtable +0x68).
+    unsafe { std::mem::transmute::<usize, ReleaseDcFn>(game::virtual_fn(surf, 0x68))(surf, dc) };
+}
+
+// ---- every frame ----------------------------------------------------------------------
+
+fn send_my_state() {
+    let t = now();
+    if t.wrapping_sub(st().last_send) < 50 {
+        return;
+    }
+    st().last_send = t;
+    let mut s = net::FishState::default();
+    let p = game::player();
+    if !p.is_null() {
+        s.set_stage(&game::stage_name());
+        s.x = field(p, game::POS_X);
+        s.y = field(p, game::POS_Y);
+        s.sx = field(p, game::SCALE_X);
+        s.sy = field(p, game::SCALE_Y);
+        s.alive = (s.sy.abs() > 0.01) as u8;
+    }
+    s.score = game::score();
+    net::send_state(&s);
+}
+
+/// Log once per stage when the player's fish starts moving (the stage is really running),
+/// and in an online race remember that stage so the next room can carry on from it.
+fn watch_stage() {
+    let p = game::player();
+    if p.is_null() {
+        st().playing = false;
+        return;
+    }
+    let (x, y): (f32, f32) = (field(p, game::POS_X), field(p, game::POS_Y));
+    // The score keeper as the stage begins (kept while its start screen is up).
+    let k = game::keeper();
+    if !st().playing && !k.is_null() {
+        let a = &mut st().at_start;
+        for (i, v) in a.keeper.iter_mut().enumerate() {
+            *v = field(k as Obj, i * 4);
+        }
+        a.mode = field(k as Obj, game::KEEPER_MODE);
+        a.stage = field(game::app(), game::APP_STAGE_INDEX);
+    }
+    if !st().playing && ((x - st().last_x).abs() > 0.5 || (y - st().last_y).abs() > 0.5) && st().last_x != 0.0 {
+        st().playing = true;
+        let name = game::stage_name();
+        log!("playing: {name}");
+        if net::connected() && !k.is_null() && st().at_start.keeper[0] > 0 {
+            let mut a = st().at_start.clone();
+            a.stage_name = name.clone();
+            write_save(&a);
+            log!(
+                "saved race: mode {}, stage {} ({name}), score {}, lives {}",
+                a.mode,
+                a.stage,
+                a.keeper[1],
+                a.keeper[0]
+            );
+        }
+    }
+    if !st().playing {
+        st().scores_since = 0;
+    } else if st().scores_since == 0 {
+        st().scores_since = now();
+    } else if st().scores_since != 1 && now().wrapping_sub(st().scores_since) > 4000 {
+        let others = net::remotes();
+        if !others.is_empty() && others.len() + 1 >= net::roster().len() {
+            let line: String = others.iter().map(|o| format!(", {} {}", o.name, o.state.score)).collect();
+            log!("scores: mine {}{line} ({} players)", game::score(), others.len() + 1);
+            st().scores_since = 1;
+        }
+    }
+    st().last_x = x;
+    st().last_y = y;
+}
+
+/// The room changed: someone joined or left, or the host closed it.
+fn watch_room() {
+    while let Some(e) = net::pop_event() {
+        if st().shown == Screen::None {
+            toast(&e); // a lobby shows its players already
+        }
+    }
+    let in_room = matches!(net::role(), net::Role::Host | net::Role::Guest);
+    if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady) && !in_room {
+        st().ready = false;
+        show_screen(Screen::Online);
+    }
+    // Back in the lobby: the race is over and the room shows as open again.
+    if st().shown.is_host_lobby() {
+        net::set_racing(false);
+    }
+}
+
+fn post_key(c: u8) {
+    let title = CString::new("Feeding Frenzy").unwrap();
+    // SAFETY: plain Win32 calls.
+    unsafe {
+        let w = FindWindowA(std::ptr::null(), title.as_ptr() as _);
+        PostMessageA(w, WM_KEYDOWN, c.to_ascii_uppercase() as WPARAM, 0);
+        PostMessageA(w, WM_CHAR, c as WPARAM, 0);
+        PostMessageA(w, WM_KEYUP, c.to_ascii_uppercase() as WPARAM, 0);
+    }
+}
+
+/// FFMOD_AUTO=tour|timetour|play: start a stage, then pause it (fftest screens takes
+/// screenshots along the way).
+fn tour() {
+    let t = now().wrapping_sub(st().first_frame);
+    let step = st().step;
+    if step == 0 && t > 4000 {
+        run_action(if st().auto == "timetour" { "timeGame" } else { "newGame" });
+        log!("tour: stage start screen");
+        st().step = 1;
+    } else if step == 1 && t > 9000 {
+        run_action("stageStart");
+        st().step = 2;
+    } else if step == 2 && t > 15000 {
+        log!("tour: playing");
+        st().step = 3;
+    } else if step == 3 && t > 18000 && st().auto != "play" {
+        post_key(b'p');
+        log!("tour: paused");
+        st().step = 4;
+    }
+}
+
+/// FFMOD_AUTO=name: open Online, click the name box, type FFMOD_TYPE (as key presses to
+/// the game's window), press Enter, pick colour FFMOD_PICK (fftest name).
+fn auto_name() {
+    let t = now().wrapping_sub(st().first_frame);
+    let step = st().step;
+    if step == 0 && t > 4000 {
+        run_action("online");
+        st().step = 1;
+    } else if step == 1 && t > 5000 {
+        run_action("onlineName");
+        st().typing = "\u{8}".repeat(32) + &std::env::var("FFMOD_TYPE").unwrap_or_default() + "\r"; // clear the old name first
+        st().step = 2;
+    } else if step == 2 && t > 6000 {
+        let title = CString::new("Feeding Frenzy").unwrap();
+        // SAFETY: plain Win32 calls.
+        unsafe {
+            let w = FindWindowA(std::ptr::null(), title.as_ptr() as _);
+            for c in saf::to_latin1(&st().typing.clone()) {
+                PostMessageA(w, WM_CHAR, c as WPARAM, 0);
+            }
+        }
+        st().step_at = now();
+        st().step = 3;
+    } else if step == 3 && now().wrapping_sub(st().step_at) > 1000 {
+        let pick = std::env::var("FFMOD_PICK").unwrap_or_else(|_| "0".into());
+        run_action(&format!("onlineColor{pick}"));
+        log!("auto: name and colour set");
+        st().step = 4;
+    }
+}
+
+/// FFMOD_AUTO=host|join: used by fftest to play every side on one PC.
+fn auto_pilot() {
+    let auto = st().auto.clone();
+    match auto.as_str() {
+        "tour" | "timetour" | "play" => return tour(),
+        "name" => return auto_name(),
+        "host" | "join" => {}
+        _ => return,
+    }
+    let t = now().wrapping_sub(st().first_frame);
+    let step = st().step;
+    let since = now().wrapping_sub(st().step_at);
+    if step == 0 && t > 4000 {
+        run_action("online");
+        st().step = 1;
+    } else if step == 1 && t > 5000 {
+        run_action(if auto == "host" { "onlineHost" } else { "onlineJoin" });
+        st().step = 2;
+    } else if step == 2 && auto == "host" {
+        let roster = net::roster();
+        let ready = roster.iter().filter(|p| p.ready).count();
+        if roster.len() >= st().auto_players && ready == roster.len() {
+            log!("auto: everyone is ready ({} players)", roster.len());
+            st().step_at = now();
+            st().step = 3;
+        }
+    } else if step == 3 && since > 2500 {
+        let how = st().auto_start.clone();
+        run_action(&how);
+        st().step_at = now();
+        st().step = 4;
+    } else if step == 4 && since > 5000 {
+        run_action("stageStart");
+        st().step = 5;
+    } else if step == 2 && auto == "join" && st().shown == Screen::Rooms && !st().rooms_shown.is_empty() {
+        st().step_at = now();
+        st().step = 6;
+    } else if step == 6 && since > 1500 {
+        run_action("onlineRoom0");
+        st().step_at = now();
+        st().step = 7;
+    } else if step == 7 && net::connected() && since > 1500 {
+        run_action("onlineReady");
+        st().step = 8;
+    }
+}
+
+unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
+    if st().first_frame == 0 {
+        st().first_frame = now();
+    }
+    wrap_window();
+    while let Some(a) = net::pop_action() {
+        st().running_remote = true;
+        run_action(&a);
+        st().running_remote = false;
+    }
+    follow_late();
+    auto_pilot();
+    if net::connected() {
+        send_my_state();
+    }
+    watch_stage();
+    watch_room();
+    draw_overlay(display);
+    // SAFETY: the game's own present.
+    unsafe { std::mem::transmute::<usize, game::PresentFn>(st().orig_present)(display) }
+}
+
+// ---- your own fish's colour -----------------------------------------------------------
+
+// The game can recolour a player fish itself: an hsvOffset in its config makes a colour
+// filter (0x448960) that the fish is given (virtual +0x1f0) before it loads its art
+// (+0xe8, the animPath), and the filter's first virtual function recolours each pixel as
+// the art loads. In an online room the player's fish is given such a filter with our own
+// pixel function, which tints it the way the other players' games tint its ghost.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "fastcall" fn tint_pixel(
+    _this: Obj,
+    _edx: Obj,
+    _x: i32,
+    _y: i32,
+    r: u32,
+    g: u32,
+    b: u32,
+    a: u32,
+    out_r: *mut u8,
+    out_g: *mut u8,
+    out_b: *mut u8,
+    out_a: *mut u8,
+) {
+    let (mut cr, mut cg, mut cb) = (r as u8, g as u8, b as u8);
+    let c = st().color;
+    if c > 0 && (c as usize) < COLORS.len() {
+        sprites::colorize(&mut cr, &mut cg, &mut cb, COLORS[c as usize]);
+    }
+    // SAFETY: the game passes four writable bytes.
+    unsafe {
+        *out_r = cr;
+        *out_g = cg;
+        *out_b = cb;
+        *out_a = a as u8;
+    }
+}
+
+/// The filter's vtable: one entry, our pixel function (made once, never freed).
+fn tint_filter_vtable() -> *const usize {
+    static VTABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VTABLE.get_or_init(|| Box::leak(Box::new([tint_pixel as *const () as usize])).as_ptr() as usize) as *const usize
+}
+
+unsafe extern "fastcall" fn set_anim_path_hook(fish: Obj, _edx: Obj, path: Str) {
+    let c = st().color;
+    if c > 0 && net::connected() {
+        let filter = game::alloc(game::FILTER_SIZE);
+        if !filter.is_null() {
+            // SAFETY: the game's own filter, with our pixel function in its vtable.
+            unsafe {
+                game::filter_ctor()(filter, 1);
+                *(filter as *mut *const usize) = tint_filter_vtable();
+                std::mem::transmute::<usize, game::SetFilterFn>(game::virtual_fn(fish, game::SET_FILTER_SLOT))(
+                    fish, filter,
+                );
+            }
+            log!("your fish: {}", COLOR_NAMES[c as usize]);
+        }
+    }
+    // SAFETY: the game's own setAnimPath.
+    unsafe { std::mem::transmute::<usize, game::SetAnimPathFn>(st().orig_set_anim_path)(fish, path) }
+}
+
+// ---- setup ----------------------------------------------------------------------------
+
+fn init() {
+    let mut buf = [0u16; 260];
+    // SAFETY: plain Win32 call.
+    let n = unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), 260)
+    };
+    let exe = PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]));
+    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    log::open(&dir.join("ffmod.log"));
+    let ini = CString::new(saf::to_latin1(&dir.join("ffmod.ini").to_string_lossy())).unwrap_or_default();
+    // SAFETY: before the game starts; nothing else runs yet.
+    unsafe {
+        *STATE.0.get() = Some(Mod {
+            dir,
+            ini,
+            name: "Player".into(),
+            color: 0,
+            host_address: String::new(),
+            auto: String::new(),
+            auto_players: 2,
+            auto_start: "onlineGoNew".into(),
+            orig_action: 0,
+            orig_stage_action: 0,
+            orig_present: 0,
+            orig_set_anim_path: 0,
+            orig_wnd_proc: 0,
+            wnd_unicode: false,
+            running_remote: false,
+            first_frame: 0,
+            last_send: 0,
+            toast: String::new(),
+            toast_until: 0,
+            playing: false,
+            save: SavedRace::default(),
+            screens: [std::ptr::null_mut(); 7],
+            shown: Screen::None,
+            rooms_shown: Vec::new(),
+            ready: false,
+            editing: false,
+            draft: String::new(),
+            ghosts: BTreeMap::new(),
+            follow_stage: String::new(),
+            follow_since: 0,
+            follow_seen: 0,
+            last_x: 0.0,
+            last_y: 0.0,
+            at_start: SavedRace::default(),
+            scores_since: 0,
+            step: 0,
+            step_at: 0,
+            typing: String::new(),
+            rooms_logged: usize::MAX,
+        });
+    }
+    st().save = load_save();
+    let mut user = [0u8; 256];
+    let mut len = user.len() as u32;
+    // SAFETY: plain Win32 call.
+    let windows_user = if unsafe { GetUserNameA(user.as_mut_ptr(), &mut len) } != 0 && len > 0 {
+        saf::latin1(&user[..len as usize - 1])
+    } else {
+        "Player".into()
+    };
+    st().name = ini_get("online", "name", &windows_user);
+    st().color = ini_int("online", "color", 0);
+    if !(0..COLORS.len() as i32).contains(&st().color) {
+        st().color = 0;
+    }
+    st().host_address = ini_get("online", "host", "");
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(v) = env("FFMOD_AUTO") {
+        st().auto = v;
+    }
+    if let Some(v) = env("FFMOD_NAME") {
+        st().name = v;
+    }
+    if let Some(v) = env("FFMOD_HOST") {
+        st().host_address = v;
+    }
+    if let Some(v) = env("FFMOD_COLOR") {
+        st().color = v.parse::<i32>().unwrap_or(0).rem_euclid(COLORS.len() as i32);
+    }
+    if let Some(v) = env("FFMOD_PLAYERS") {
+        st().auto_players = v.parse().unwrap_or(2);
+    }
+    if let Some(v) = env("FFMOD_START") {
+        st().auto_start = v;
+    }
+    log!("ffmod loaded: name={} color={} host={} auto={}", st().name, st().color, st().host_address, st().auto);
+    if st().save.ok {
+        let s = st().save.clone();
+        log!(
+            "saved race: mode {}, stage {} ({}), score {}, lives {}",
+            s.mode,
+            s.stage,
+            s.stage_name,
+            s.keeper[1],
+            s.keeper[0]
+        );
+    }
+    if !archive::open(&st().dir.join("FFArchive.saf")) {
+        log!("could not read FFArchive.saf");
+    }
+    st().orig_action = game::swap_slot(game::ACTION_SLOT, action_hook as *const () as usize);
+    st().orig_present = game::swap_slot(game::PRESENT_SLOT, present_hook as *const () as usize);
+    st().orig_stage_action = game::swap_slot(game::STAGE_ACTION_SLOT, stage_action_hook as *const () as usize);
+    st().orig_set_anim_path = game::swap_slot(game::PLAYER_ANIM_PATH_SLOT, set_anim_path_hook as *const () as usize);
+    log!("hooks in place");
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DllMain(inst: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL {
+    use windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
+    use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
+    if reason == DLL_PROCESS_ATTACH {
+        // SAFETY: plain Win32 call.
+        unsafe { DisableThreadLibraryCalls(inst) };
+        init();
+    } else if reason == DLL_PROCESS_DETACH {
+        net::shutdown();
+        log!("ffmod unloaded");
+    }
+    TRUE
+}
+
+/// Lets a test check the DLL is the one it built.
+#[unsafe(no_mangle)]
+pub extern "C" fn ffmod_ping() {}

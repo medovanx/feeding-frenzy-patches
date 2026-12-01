@@ -1,0 +1,8 @@
+# The game is a 32-bit program, so ffmod.dll must be too. The patcher and the tests are
+# built the same way (they run as 32-bit programs on 64-bit Windows).
+[build]
+target = "i686-pc-windows-msvc"
+
+[target.i686-pc-windows-msvc]
+# No dependency on the Visual C++ runtime DLLs on the players' PCs.
+rustflags = ["-C", "target-feature=+crt-static"]

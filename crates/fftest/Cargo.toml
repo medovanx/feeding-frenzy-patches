@@ -1,0 +1,22 @@
+[package]
+name = "fftest"
+description = "Play the patched game on this PC and check it works"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saf.workspace = true
+ffpatch = { path = "../ffpatch" }
+image.workspace = true
+regex.workspace = true
+
+[dependencies.windows-sys]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+]
