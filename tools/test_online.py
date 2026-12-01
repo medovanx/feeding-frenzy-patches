@@ -13,6 +13,7 @@ logs and screenshots of their windows, that:
   5. each draws the other player's fish and shows their score
   6. the guest sees the host's fish move when the host swims around (the mouse is moved)
   7. the host notices when the guest closes their game
+  8. the host's game then closes cleanly
 
 Screenshots are saved next to the copies. Exit code 0 when every check passes.
 """
@@ -211,6 +212,12 @@ def main(folder: str) -> int:
         guest.kill()
         check("the host notices when the guest leaves",
               wait_for(lambda: "Guest left the game" in hl(), 15))
+        user32.PostMessageW(window_of(host.pid), 0x0010, 0, 0)  # WM_CLOSE: close the window
+        try:
+            code = host.wait(15)
+        except subprocess.TimeoutExpired:
+            code = None
+        check("the host's game closes cleanly", code == 0)
     finally:
         if "--keep" not in sys.argv:
             for p in (host, guest):

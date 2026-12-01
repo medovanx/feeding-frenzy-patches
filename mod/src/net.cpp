@@ -281,6 +281,13 @@ void Stop() {
     SetStatus("Not connected");
 }
 
+void Shutdown() {
+    g_stop = true;
+    SOCKET s = g_sock;
+    if (s != INVALID_SOCKET) shutdown(s, SD_BOTH);
+    if (g_thread.joinable()) g_thread.detach();
+}
+
 Role GetRole() { return g_role; }
 bool Connected() { return g_connected; }
 

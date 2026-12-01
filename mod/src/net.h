@@ -23,6 +23,7 @@ struct FishState {
 void HostStart(const std::string& myName);
 void JoinStart(const std::string& myName, const std::string& hostAddress);  // address empty: find on LAN
 void Stop();
+void Shutdown();   // the game is closing: let the network thread go without waiting
 
 Role GetRole();
 bool Connected();

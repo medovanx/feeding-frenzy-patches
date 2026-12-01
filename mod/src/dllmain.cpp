@@ -466,6 +466,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         Init(inst);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        net::Shutdown();
+        LOG("ffmod unloaded");
     }
     return TRUE;
 }
