@@ -1,6 +1,6 @@
 //! Online rooms for up to five players: one hosts a room, the others find it and join.
 //!
-//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN6?", sent to
+//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN7?", sent to
 //! every network's broadcast address, to this PC and to the address in ffmod.ini); every
 //! open room answers with its name, port, player count and whether it is racing.
 //!
@@ -25,10 +25,11 @@ pub const SPECIES: i32 = 8; // fish species: 0 is the stage's own fish, 1-7 a pl
 
 const UDP_PORT: u16 = 47321;
 const TCP_PORT: u16 = 47322;
-// Version 6 sends each fish's size (5 shared the sea, 4 added fish species, 3 colours); older games do not see these
+// Version 7: rooms start their race themselves and players can take back Ready (6 sent each
+// fish's size, 5 shared the sea, 4 added species, 3 colours); older games do not see these
 // rooms (and the other way round).
-const QUERY: &[u8] = b"FFLAN6?";
-const MAGIC: &str = "FFLAN6";
+const QUERY: &[u8] = b"FFLAN7?";
+const MAGIC: &str = "FFLAN7";
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
@@ -40,6 +41,7 @@ const REJECT: u8 = 6;
 const ROSTER: u8 = 7;
 const READY: u8 = 8;
 const SEA: u8 = 9; // host -> players: the fish in the host's sea (see sea.rs)
+const UNREADY: u8 = 10; // player -> host: not ready after all
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -437,14 +439,15 @@ fn host_handle(key: u64, kind: u8, body: &[u8]) -> bool {
             publish_roster();
             true
         }
-        READY => {
+        READY | UNREADY => {
+            let ready = kind == READY;
             let name = {
                 let mut clients = CLIENTS.lock().unwrap();
                 let c = clients.get_mut(&key).unwrap();
-                c.ready = true;
+                c.ready = ready;
                 c.name.clone()
             };
-            log!("{name} is ready");
+            log!("{name} is {}", if ready { "ready" } else { "not ready" });
             publish_roster();
             true
         }
@@ -814,9 +817,9 @@ pub fn join_room(room: &Room) {
     spawn(move || guest_thread(room));
 }
 
-pub fn set_ready() {
+pub fn set_ready(ready: bool) {
     if let Some(s) = TO_HOST.lock().unwrap().as_mut() {
-        send(s, READY, &[]);
+        send(s, if ready { READY } else { UNREADY }, &[]);
     }
 }
 

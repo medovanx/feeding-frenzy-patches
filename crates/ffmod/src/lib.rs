@@ -211,6 +211,14 @@ struct Mod {
     chat_draft: String,
     hwnd: isize, // this game's window
     say_at: u32,
+    last_state: i32,
+    host_paused: bool,
+    was_paused: bool,
+    pause_test_at: u32,
+    pause_test_done: u32,
+    pause_sent: bool,
+    pause_sent_at: u32,
+    pause_pressed_at: u32,
     said: bool,
     orig_wnd_proc: isize,
     wnd_unicode: bool,
@@ -477,17 +485,15 @@ fn draw_bubble(dc: HDC, cx: i32, bottom: i32, said: &str) {
 /// Your own message, over your fish.
 fn draw_own_bubble(dc: HDC) {
     let Some(said) = said_by(net::my_id()) else { return };
-    let (p, stage) = (game::player(), game::stage());
-    if p.is_null() || stage.is_null() {
+    let p = game::player();
+    if p.is_null() {
         return;
     }
-    let layer: Obj = field(stage, game::STAGE_LAYER);
-    let (ox, oy) =
-        if layer.is_null() { (0.0, 0.0) } else { (field::<f32>(layer, game::POS_X), field::<f32>(layer, game::POS_Y)) };
     let (x, y, sy): (f32, f32, f32) = (field(p, game::POS_X), field(p, game::POS_Y), field(p, game::SCALE_Y));
     let art = species_art(if net::connected() { st().species } else { 0 }, &game::stage_name());
-    let half = sprites::anim(&art, "swim").and_then(|s| s.first().map(|f| f.h)).unwrap_or(80) as f32 * sy.abs() / 2.0;
-    draw_bubble(dc, (x + ox) as i32, (y + oy - half) as i32 - 4, &said);
+    let w = sprites::anim(&art, "swim").and_then(|s| s.first().map(|f| f.w)).unwrap_or(80) as f32 * sy.abs();
+    let (sx, top) = screen_of(x, y);
+    draw_bubble(dc, (sx + w / 2.0) as i32, top as i32 - 4, &said);
 }
 
 fn draw_chat(dc: HDC) {
@@ -661,6 +667,10 @@ fn on_action(a: &str) -> bool {
         set_species(st().species + if a == "onlineSpeciesNext" { 1 } else { -1 });
         return true;
     }
+    if a == "pauseResume" && st().host_paused && !st().running_remote {
+        toast(&format!("{} paused the game: it goes on when they resume", net::host_name()));
+        return true;
+    }
     if let Some(n) = a.strip_prefix("onlineColor") {
         set_color(n.parse().unwrap_or(-1));
         return true;
@@ -682,14 +692,20 @@ fn on_action(a: &str) -> bool {
             return true;
         }
         "onlineReady" => {
-            net::set_ready();
+            net::set_ready(true);
             st().ready = true;
             show_screen(Screen::LobbyReady);
             return true;
         }
+        "onlineUnready" => {
+            net::set_ready(false);
+            st().ready = false;
+            show_screen(Screen::LobbyGuest);
+            return true;
+        }
         "onlineGoNew" | "onlineGoTime" => {
             hide_screen();
-            run_action(if a == "onlineGoNew" { "newGame" } else { "timeGame" });
+            run_action(&format!("begin|{}", if a == "onlineGoNew" { 0 } else { 1 }));
             return true;
         }
         "onlineGoSaved" => {
@@ -725,8 +741,8 @@ fn on_action(a: &str) -> bool {
             toast(&format!("{} (the host) starts the race", net::host_name()));
             return true;
         }
-        net::set_racing(true);
-        net::send_action(a);
+        begin(if a == "timeGame" { 1 } else { 0 });
+        return true;
     }
     if is_shared(a) {
         hide_screen();
@@ -780,6 +796,23 @@ fn run_stage_action(action: &str) {
 
 /// The host's Saved Race: everyone starts the host's saved stage, with their own saved
 /// score and lives when they have a saved race in the same mode (a fresh start otherwise).
+/// The host's New Game or Time Attack in a room: everyone starts its first stage. (Not
+/// through the game's newGame: once stages have been reached on a PC, that opens the stage
+/// chooser instead.)
+fn begin(mode: i32) {
+    if net::role() == net::Role::Host && !st().running_remote {
+        net::set_racing(true);
+        net::send_action(&format!("begin|{mode}"));
+    }
+    if st().running_remote && st().playing {
+        log!("not starting: a stage is being played here");
+        return;
+    }
+    hide_screen();
+    game::start_game(mode, 0);
+    log!("race begins: mode {mode}{}", if st().running_remote { " (from another player)" } else { "" });
+}
+
 fn resume(mode: i32, stage: i32) {
     if net::role() == net::Role::Host && !st().running_remote {
         net::set_racing(true);
@@ -829,6 +862,18 @@ fn follow_late() {
 }
 
 fn run_action(action: &str) {
+    if let Some(v) = action.strip_prefix("pause|") {
+        host_pause(v == "1");
+        return;
+    }
+    if let Some(m) = action.strip_prefix("begin|") {
+        if let Ok(mode) = m.parse::<i32>()
+            && (mode == 0 || mode == 1)
+        {
+            begin(mode);
+        }
+        return;
+    }
     if let Some(rest) = action.strip_prefix("chat|") {
         chat_from(rest);
         return;
@@ -920,6 +965,24 @@ fn text(dc: HDC, font: &str, mut x: i32, y: i32, s: &str, tint: Color, align: i3
     sprites::draw_string(dc, f, x, y, s, tint, alpha);
 }
 
+/// Where a point of the stage's world is on screen: the fish layer's scroll (stage +0x124)
+/// plus where the world sits on screen (the layer at stage +0x144, under the score bar).
+fn screen_of(x: f32, y: f32) -> (f32, f32) {
+    let stage = game::stage();
+    if stage.is_null() {
+        return (x, y);
+    }
+    let mut out = (x, y);
+    for off in [game::STAGE_LAYER, 0x144] {
+        let l: Obj = field(stage, off);
+        if !l.is_null() {
+            out.0 += field::<f32>(l, game::POS_X);
+            out.1 += field::<f32>(l, game::POS_Y);
+        }
+    }
+    out
+}
+
 fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
     let r = &rf.state;
     let stage = game::stage();
@@ -930,9 +993,6 @@ fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
     let Some(swim) = sprites::anim(&species, "swim").filter(|s| !s.is_empty()) else { return };
     let turn = sprites::anim(&species, "turn").unwrap_or_default();
     let eat = sprites::anim(&species, "eat").unwrap_or_default();
-    let layer: Obj = field(stage, game::STAGE_LAYER);
-    let (ox, oy) =
-        if layer.is_null() { (0.0, 0.0) } else { (field::<f32>(layer, game::POS_X), field::<f32>(layer, game::POS_Y)) };
 
     // Play the game's turn animation when the fish changes direction, and its eat
     // animation when that player's score goes up; swim otherwise.
@@ -973,7 +1033,8 @@ fn draw_ghost(dc: HDC, rf: &net::RemoteFish) {
         g.dx += (r.x - g.dx) * 0.35;
         g.dy += (r.y - g.dy) * 0.35;
     }
-    let (cx, cy) = ((g.dx + ox) as i32, (g.dy + oy) as i32);
+    let (sx, sy) = screen_of(g.dx, g.dy);
+    let (cx, cy) = ((sx + w as f32 / 2.0) as i32, (sy + h as f32 / 2.0) as i32);
     let first = !g.logged;
     g.logged = true;
     let log_now = t.wrapping_sub(g.last_log) > 2000;
@@ -1064,6 +1125,23 @@ fn draw_rooms(dc: HDC) {
     }
 }
 
+/// A small picture of a fish (a species' first swim frame, in a colour), centred on (cx, cy).
+fn draw_icon(dc: HDC, cx: i32, cy: i32, species: i32, color: i32) {
+    let Some(swim) = sprites::anim(&species_art(species, ""), "swim").filter(|s| !s.is_empty()) else { return };
+    let mut f = swim[0];
+    if color > 0 && (color as usize) < COLORS.len() {
+        f = sprites::tinted(f, COLORS[color as usize]);
+    }
+    let s = (40.0 / f.w as f32).min(26.0 / f.h as f32);
+    sprites::draw_frame(dc, &f, false, cx, cy, (f.w as f32 * s) as i32, (f.h as f32 * s) as i32, 255);
+}
+
+/// A label on one of the game's shell buttons, where its own button font lacks a letter:
+/// the title font, in the buttons' dark green.
+fn draw_button_label(dc: HDC, cx: i32, top: i32, label: &str) {
+    text(dc, "resources/menus/menuFont.xml", cx, top, label, rgb(34, 72, 44), 1, 255);
+}
+
 fn draw_lobby(dc: HDC) {
     let roster = net::roster();
     let cx = POP_X + POP_W / 2;
@@ -1089,6 +1167,8 @@ fn draw_lobby(dc: HDC) {
             text(dc, HUD_FONT, x, y, "Open", WHITE, 0, 90);
             continue;
         };
+        // Their fish, in their colour and species, beside their name.
+        draw_icon(dc, x - 26, y + 9, p.species, p.color);
         let you = if p.id == me { " (you)" } else { "" };
         text(
             dc,
@@ -1112,13 +1192,18 @@ fn draw_lobby(dc: HDC) {
     let ready = roster.iter().filter(|p| p.id != 0 && p.ready).count();
     let shown = st().shown;
     let host = net::host_name();
+    match shown {
+        Screen::LobbyGuest => draw_button_label(dc, POP_X + 139, POP_Y + 334, "Ready"),
+        Screen::LobbyReady => draw_button_label(dc, POP_X + 139, POP_Y + 334, "Cancel"),
+        _ => {}
+    }
     if shown == Screen::LobbyGuest {
         text(
             dc,
             INFO_FONT,
             cx,
             POP_Y + 240,
-            &format!("Click Ok when you're ready. {host} starts the race."),
+            &format!("Click Ready when you're set. {host} starts the race."),
             WHITE,
             1,
             255,
@@ -1317,6 +1402,87 @@ fn fish_size(species: i32, stage: &str, scale: f32) -> Option<(f32, f32)> {
     Some((f.w as f32 * scale.abs(), f.h as f32 * scale.abs()))
 }
 
+// ---- the host's pause ------------------------------------------------------------------
+
+// In a room the host's pause holds everyone: the host's game says when its pause screen
+// opens and closes ("pause|1" / "pause|0", and again every 2 s while paused, for anyone who
+// arrives late); the others' games then pause (pressing P, as a player would) and cannot
+// resume (their Resume waits), and resume when the host does (their pause screen's own
+// pauseResume).
+const PAUSE_SCREEN: usize = 0x9c; // App: the pause screen
+const SCREEN_VISIBLE: usize = 0x69; // a screen's visible byte (its setVisible, virtual +0x68)
+
+fn paused() -> bool {
+    let app = game::app();
+    if app.is_null() || game::stage().is_null() {
+        return false;
+    }
+    let ps: Obj = field(app, PAUSE_SCREEN);
+    !ps.is_null() && field::<u8>(ps, SCREEN_VISIBLE) != 0
+}
+
+fn press_pause_key() {
+    let w = st().hwnd as HWND;
+    // SAFETY: plain Win32 calls, to this game's own window.
+    unsafe {
+        PostMessageA(w, WM_KEYDOWN, 'P' as WPARAM, 0);
+        PostMessageA(w, WM_CHAR, 'p' as WPARAM, 0);
+        PostMessageA(w, WM_KEYUP, 'P' as WPARAM, 0);
+    }
+}
+
+fn watch_pause() {
+    if !net::connected() {
+        st().host_paused = false;
+        return;
+    }
+    let p = paused();
+    if p != st().was_paused {
+        st().was_paused = p;
+        log!("{}", if p { "paused here" } else { "resumed here" });
+    }
+    let t = now();
+    match net::role() {
+        net::Role::Host => {
+            if p != st().pause_sent || (p && t.wrapping_sub(st().pause_sent_at) > 2000) {
+                if p != st().pause_sent {
+                    log!("{}", if p { "host paused" } else { "host resumed" });
+                }
+                st().pause_sent = p;
+                st().pause_sent_at = t;
+                net::send_action(&format!("pause|{}", p as i32));
+            }
+        }
+        net::Role::Guest => {
+            // Held by the host's pause: pause here too, once the stage runs.
+            if st().host_paused && !p && st().playing && t.wrapping_sub(st().pause_pressed_at) > 800 {
+                st().pause_pressed_at = t;
+                press_pause_key();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The host paused or resumed ("pause|1" / "pause|0").
+fn host_pause(on: bool) {
+    if net::role() != net::Role::Guest {
+        return;
+    }
+    if on != st().host_paused {
+        log!("{}", if on { "paused by the host" } else { "resumed by the host" });
+        if on {
+            toast(&format!("{} paused the game", net::host_name()));
+        }
+    }
+    st().host_paused = on;
+    if !on && paused() {
+        st().running_remote = true;
+        run_action("pauseResume");
+        st().running_remote = false;
+    }
+}
+
 fn check_bites() {
     let p = game::player();
     if p.is_null() || !st().playing || !net::connected() {
@@ -1329,17 +1495,19 @@ fn check_bites() {
     if mw < 1.0 || mh < 1.0 {
         return; // not in play (dying or respawning)
     }
-    // The mouth: the front of the fish (scaleX < 0: facing right).
+    // The mouth: the front of the fish (scaleX < 0: facing right). A fish's position is the
+    // top-left of its picture, so its middle is half its size on.
     let ahead = if sx < 0.0 { 0.35 } else { -0.35 } * mw;
-    let (mut x, mut y) = (x, y);
+    let (mut x, mut y) = (x + mw / 2.0, y + mh / 2.0);
     if std::env::var("FFMOD_CHASE").is_ok()
         && let Some(o) = net::remotes().into_iter().find(|o| o.state.alive != 0 && o.state.stage_name() == here)
+        && let Some((w, h)) = fish_size(o.species, &here, o.state.sy)
     {
-        // FFMOD_CHASE (fftest bite): swim our mouth onto the first other player.
-        (x, y) = (o.state.x - ahead, o.state.y);
+        // FFMOD_CHASE (fftest bite): swim our mouth onto the first other player's middle.
+        (x, y) = (o.state.x + w / 2.0 - ahead, o.state.y + h / 2.0);
         type SetPos = unsafe extern "thiscall" fn(Obj, f32, f32);
         // SAFETY: the fish's own setPosition.
-        unsafe { std::mem::transmute::<usize, SetPos>(game::virtual_fn(p, 0x18))(p, x, y) };
+        unsafe { std::mem::transmute::<usize, SetPos>(game::virtual_fn(p, 0x18))(p, x - mw / 2.0, y - mh / 2.0) };
     }
     let mouth = (x + ahead, y);
     let t = now();
@@ -1352,7 +1520,8 @@ fn check_bites() {
         if mw * mh < BITE_SIZE * BITE_SIZE * w * h {
             continue;
         }
-        if (mouth.0 - r.x).abs() > 0.35 * w || (mouth.1 - r.y).abs() > 0.3 * h {
+        let (rx, ry) = (r.x + w / 2.0, r.y + h / 2.0);
+        if (mouth.0 - rx).abs() > 0.35 * w || (mouth.1 - ry).abs() > 0.3 * h {
             continue;
         }
         if st().bitten.get(&o.id).is_some_and(|at| t.wrapping_sub(*at) < BITE_AGAIN_MS) {
@@ -1420,6 +1589,15 @@ fn send_my_state() {
 /// Log once per stage when the player's fish starts moving (the stage is really running),
 /// and in an online race remember that stage so the next room can carry on from it.
 fn watch_stage() {
+    // Every change of the game's state (4: playing a stage).
+    let app = game::app();
+    if !app.is_null() {
+        let s: i32 = field(app, 0x54);
+        if s != st().last_state {
+            log!("game state {} -> {s}", st().last_state);
+            st().last_state = s;
+        }
+    }
     let p = game::player();
     if p.is_null() {
         st().playing = false;
@@ -1503,7 +1681,9 @@ fn tour() {
     let t = now().wrapping_sub(st().first_frame);
     let step = st().step;
     if step == 0 && t > 4000 {
-        run_action(if st().auto == "timetour" { "timeGame" } else { "newGame" });
+        // Straight to the first stage (newGame would open the stage chooser once stages
+        // have been reached on this PC).
+        game::start_game(if st().auto == "timetour" { 1 } else { 0 }, 0);
         log!("tour: stage start screen");
         st().step = 1;
     } else if step == 1 && t > 9000 {
@@ -1521,6 +1701,29 @@ fn tour() {
 
 /// FFMOD_AUTO=name: open Online, click the name box, type FFMOD_TYPE (as key presses to
 /// the game's window), press Enter, pick colour FFMOD_PICK (fftest name).
+/// FFMOD_PAUSE=a,b (fftest): press P a seconds into the race, and again b seconds in.
+fn auto_pause() {
+    let Ok(v) = std::env::var("FFMOD_PAUSE") else { return };
+    if !st().playing {
+        return;
+    }
+    if st().pause_test_at == 0 {
+        st().pause_test_at = now();
+    }
+    let times: Vec<u32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let since = now().wrapping_sub(st().pause_test_at) / 1000;
+    while (st().pause_test_done as usize) < times.len() && since >= times[st().pause_test_done as usize] {
+        st().pause_test_done += 1;
+        if paused() {
+            log!("auto: resume");
+            run_action("pauseResume");
+        } else {
+            log!("auto: pressing P");
+            press_pause_key();
+        }
+    }
+}
+
 /// FFMOD_SAY (fftest): once the stage runs, press T, type the message and Enter.
 fn auto_say() {
     let Ok(say) = std::env::var("FFMOD_SAY") else { return };
@@ -1619,7 +1822,16 @@ fn auto_pilot() {
         st().step = 7;
     } else if step == 7 && net::connected() && since > 1500 {
         run_action("onlineReady");
+        st().step_at = now();
         st().step = 8;
+    } else if step == 8 && std::env::var("FFMOD_UNREADY").is_ok() && since > 1500 {
+        // FFMOD_UNREADY (fftest): Cancel, then Ready again.
+        run_action("onlineUnready");
+        st().step_at = now();
+        st().step = 9;
+    } else if step == 9 && since > 1500 {
+        run_action("onlineReady");
+        st().step = 10;
     }
 }
 
@@ -1636,11 +1848,13 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
     follow_late();
     auto_pilot();
     auto_say();
+    auto_pause();
     if net::connected() {
         send_my_state();
     }
     watch_stage();
     check_bites();
+    watch_pause();
     // The shared sea (taken out while it runs: it calls into the game).
     let mut sea = std::mem::take(&mut st().sea);
     sea.tick(now(), st().playing);
@@ -1813,6 +2027,14 @@ fn init() {
             chat_draft: String::new(),
             hwnd: 0,
             say_at: 0,
+            last_state: -1,
+            host_paused: false,
+            was_paused: false,
+            pause_test_at: 0,
+            pause_test_done: 0,
+            pause_sent: false,
+            pause_sent_at: 0,
+            pause_pressed_at: 0,
             said: false,
             orig_wnd_proc: 0,
             wnd_unicode: false,

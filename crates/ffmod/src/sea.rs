@@ -304,7 +304,14 @@ impl Sea {
                 if o.state.size > 0.0 {
                     *((fish as *mut u8).add(FISH_SIZE) as *mut f32) = o.state.size;
                 }
-                std::mem::transmute::<usize, SetPos>(game::virtual_fn(fish, FISH_SET_POS))(fish, o.state.x, o.state.y);
+                // Middle on middle: a fish's position is the top-left of its picture (its
+                // box at +0x6c..+0x78 has its size), and the player's size is their art's.
+                let (x0, y0, x1, y1): (f32, f32, f32, f32) =
+                    (field(fish, 0x6c), field(fish, 0x70), field(fish, 0x74), field(fish, 0x78));
+                let (pw, ph) = crate::fish_size(o.species, name, o.state.sy).unwrap_or((0.0, 0.0));
+                let x = o.state.x + pw / 2.0 - (x1 - x0).abs() / 2.0;
+                let y = o.state.y + ph / 2.0 - (y1 - y0).abs() / 2.0;
+                std::mem::transmute::<usize, SetPos>(game::virtual_fn(fish, FISH_SET_POS))(fish, x, y);
                 *((fish as *mut u8).add(FISH_VEL_X) as *mut f32) = 0.0;
                 *((fish as *mut u8).add(FISH_VEL_Y) as *mut f32) = 0.0;
             }

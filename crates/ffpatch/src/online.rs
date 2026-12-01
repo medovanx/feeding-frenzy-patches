@@ -186,9 +186,21 @@ pub fn screens() -> Vec<(&'static str, String)> {
         // A player's view of the room before they are ready, and after.
         (
             "config/onlinelobbyguest.xml",
-            screen("OnlineLobbyGuest", "Room", &(small(139, 332, "Ok", "onlineReady") + &back("onlineLeave"))),
+            // Ready and Cancel: the button font has no y or l, so the DLL writes these labels.
+            screen(
+                "OnlineLobbyGuest",
+                "Room",
+                &(button("smallgenericButton", 139 - 49, 332, "onlineReady") + &back("onlineLeave")),
+            ),
         ),
-        ("config/onlinelobbyready.xml", screen("OnlineLobbyReady", "Room", &back("onlineLeave"))),
+        (
+            "config/onlinelobbyready.xml",
+            screen(
+                "OnlineLobbyReady",
+                "Room",
+                &(button("smallgenericButton", 139 - 49, 332, "onlineUnready") + &back("onlineLeave")),
+            ),
+        ),
     ]
 }
 

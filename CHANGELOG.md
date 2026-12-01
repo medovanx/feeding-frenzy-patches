@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+- The room shows each player's fish, in their species and colour, beside their name.
+- Ok is now Ready, and a Cancel button takes Ready back (the host sees it).
+- The host's pause holds everyone: when the host's pause screen opens, every player's game pauses, their Resume waits, and they go on when the host resumes.
+- Fixed: the other players' fish (and the speech bubbles) were drawn too high on stages that scroll up and down, and your own bubble did not follow your fish. A fish's place is the top-left of its picture under the score bar; they are now placed by the game's own camera.
+- Fixed: in a room, New Game opened the stage chooser for players who had reached later stages; the room's New Game and Time Attack now start the first stage for everyone.
+- Rooms of 0.12 and older no longer show up.
+- `fftest pause` checks the host's pause and resume reach the other player; `fftest resume` also checks Cancel.
+
 ## 0.12.1
 - The "Online: N players in X's room" line at the bottom of the screen is gone; the bottom line shows only while joining a room or when its connection is lost.
 - A speech bubble stays below the score bar.

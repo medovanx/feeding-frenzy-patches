@@ -110,7 +110,7 @@ pub fn online(folder: &Path) -> bool {
 
     c.check(
         "the host starts the race and every game follows",
-        every(&|l| l.contains("action: newGame (from another player)"), guests, 30.0),
+        every(&|l| l.contains("race begins: mode 0 (from another player)"), guests, 30.0),
     );
     c.check(
         "the host continues into the stage and every game follows",
@@ -210,8 +210,19 @@ pub fn resume(folder: &Path) -> bool {
     let log = |n: &str| read_log(&dirs[n]);
     let mut host = start(&dirs["Host"], Start { how: "onlineGoSaved", ..Start::new("host", "Host") });
     sleep(3.0);
-    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut ann = start(&dirs["Ann"], Start { env: vec![("FFMOD_UNREADY", "1".into())], ..Start::new("join", "Ann") });
     let mut c = Checks::default();
+    c.check(
+        "a player can take back Ready (Cancel), and the host sees it",
+        wait_for(
+            || {
+                let h = log("Host");
+                let (Some(a), Some(b)) = (h.find("Ann is ready"), h.find("Ann is not ready")) else { return false };
+                a < b && h[b..].contains("Ann is ready")
+            },
+            60.0,
+        ),
+    );
     c.check(
         "each game reads its saved race",
         wait_for(
@@ -732,6 +743,54 @@ pub fn chat(folder: &Path) -> bool {
     );
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));
+    // Ann swims while her bubble is up: it must go with her fish.
+    swim_mouse(ann.id(), 2.5);
+    screenshot(ann.id(), &base.join("ann-moved.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
+/// The host's pause holds everyone: the host pauses a few seconds into the race, the other
+/// player's game pauses too (and its Resume waits); the host resumes, and so does the other.
+pub fn pause(folder: &Path) -> bool {
+    let base = temp("ffmod-pause");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host =
+        start(&dirs["Host"], Start { env: vec![("FFMOD_PAUSE", "4,12".into())], ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut c = Checks::default();
+    c.check(
+        "both stages are running",
+        wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    c.check("the host pauses", wait_for(|| log("Host").contains("paused here"), 20.0));
+    c.check(
+        "the other player's game pauses too",
+        wait_for(|| log("Ann").contains("paused by the host") && log("Ann").contains("paused here"), 10.0),
+    );
+    sleep(1.0);
+    screenshot(ann.id(), &base.join("ann-paused.png"));
+    c.check(
+        "when the host resumes, the other player's game resumes",
+        wait_for(
+            || {
+                log("Host").contains("resumed here")
+                    && log("Ann").contains("resumed by the host")
+                    && log("Ann").contains("resumed here")
+            },
+            20.0,
+        ),
+    );
     kill(&mut host);
     kill(&mut ann);
     println!("screenshots in {}", base.display());

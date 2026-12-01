@@ -20,6 +20,7 @@
 //!   bite     players eat each other: a bigger fish eats another player, who dies in its game
 //!   chase    the host's fish react to another player (its shrimp flee a still player)
 //!   chat     a message typed in a race shows in the other player's game
+//!   pause    the host's pause pauses the other player, and the host's resume resumes them
 //!   all      every test above
 //!
 //! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
@@ -31,7 +32,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(which) = args.first().cloned() else {
         eprintln!(
-            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|all [game folder]"
+            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|pause|all [game folder]"
         );
         std::process::exit(2);
     };
@@ -56,6 +57,7 @@ fn main() {
             "bite" => tests::bite(&folder),
             "chase" => tests::chase(&folder),
             "chat" => tests::chat(&folder),
+            "pause" => tests::pause(&folder),
             _ => {
                 eprintln!("no test called {name}");
                 false
@@ -64,11 +66,13 @@ fn main() {
     };
     let ok = if which == "all" {
         // Every test runs, even after one fails.
-        let results: Vec<bool> =
-            ["bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "chase", "chat", "online"]
-                .iter()
-                .map(|t| run(t))
-                .collect();
+        let results: Vec<bool> = [
+            "bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "chase", "chat", "pause",
+            "online",
+        ]
+        .iter()
+        .map(|t| run(t))
+        .collect();
         results.iter().all(|&ok| ok)
     } else {
         run(&which)
