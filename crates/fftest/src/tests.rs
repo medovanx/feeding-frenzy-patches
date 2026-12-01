@@ -280,6 +280,10 @@ pub fn name(folder: &Path) -> bool {
             && read_log(&d).contains(&format!("name: {NAME}"))
             && read_log(&d).contains(&format!("color: {PICK} (Purple)")),
     );
+    c.check(
+        "the Online screen shows your fish in the colour picked",
+        wait_for(|| read_log(&d).contains("preview: Purple fish"), 10.0),
+    );
     sleep(1.0);
     screenshot(p.id(), &base.join("online.png"));
     let ini = std::fs::read_to_string(d.join("ffmod.ini")).unwrap_or_default();
@@ -403,5 +407,70 @@ pub fn bubble(folder: &Path) -> bool {
         println!("{state}: {off} of {} pixels differ by more than 2 (largest {largest:.1})", rebuilt.px.len());
         c.check(&format!("the rebuilt Game Options bubble ({state}) matches the game's"), off == 0);
     }
+    !c.failed()
+}
+
+/// Install and restore in a scratch copy of the game folder: the patcher backs up the
+/// game's files, adds cnc-ddraw when the game has none (and keeps a player's own), and
+/// --restore puts everything back.
+pub fn install(folder: &Path) -> bool {
+    let base = temp("ffmod-install");
+    let _ = std::fs::remove_dir_all(&base);
+    let me = std::env::current_exe().unwrap();
+    let ffpatch = me.with_file_name("ffpatch.exe");
+    let bundled = std::fs::read(me.parent().unwrap().join("cnc-ddraw").join("ddraw.dll"))
+        .or_else(|_| std::fs::read(folder.join("Patches").join("bin").join("cnc-ddraw").join("ddraw.dll")))
+        .unwrap_or_default();
+    let mut c = Checks::default();
+    let fresh = |d: &Path| {
+        std::fs::create_dir_all(d).unwrap();
+        for f in ["FeedingFrenzy.exe", "FFArchive.saf"] {
+            std::fs::copy(folder.join(format!("{f}.orig")), d.join(f)).unwrap();
+        }
+    };
+    let run = |args: &[&Path]| -> String {
+        let out = std::process::Command::new(&ffpatch).args(args).output().expect("run ffpatch.exe");
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let same = |a: &Path, b: &Path| std::fs::read(a).ok() == std::fs::read(b).ok();
+
+    let d = base.join("clean");
+    fresh(&d);
+    let out = run(&[&d]);
+    c.check(
+        "the patcher patches a game folder and backs up its files",
+        out.contains("Patched:") && d.join("FFArchive.saf.orig").exists(),
+    );
+    c.check(
+        "it adds cnc-ddraw with its own settings when the game has none",
+        out.contains("Added cnc-ddraw")
+            && !bundled.is_empty()
+            && std::fs::read(d.join("ddraw.dll")).ok() == Some(bundled.clone())
+            && std::fs::read_to_string(d.join("ddraw.ini"))
+                .is_ok_and(|t| t.contains("fullscreen=true") && t.contains("maintas=true")),
+    );
+    c.check("patching again keeps it", run(&[&d]).contains("Kept the ddraw.dll"));
+    let out = run(&[Path::new("--restore"), &d]);
+    c.check(
+        "--restore puts the game's files back and takes cnc-ddraw away",
+        out.contains("cnc-ddraw removed")
+            && same(&d.join("FeedingFrenzy.exe"), &folder.join("FeedingFrenzy.exe.orig"))
+            && same(&d.join("FFArchive.saf"), &folder.join("FFArchive.saf.orig"))
+            && !d.join("ddraw.dll").exists()
+            && !d.join("ddraw.ini").exists(),
+    );
+
+    let d = base.join("own");
+    fresh(&d);
+    std::fs::write(d.join("ddraw.dll"), b"a player's own ddraw.dll").unwrap();
+    std::fs::write(d.join("ddraw.ini"), "[ddraw]\nfullscreen=false\n").unwrap();
+    run(&[&d]);
+    run(&[Path::new("--restore"), &d]);
+    c.check(
+        "a player's own ddraw.dll and settings are left alone",
+        std::fs::read(d.join("ddraw.dll")).ok().as_deref() == Some(&b"a player's own ddraw.dll"[..])
+            && std::fs::read_to_string(d.join("ddraw.ini")).is_ok_and(|t| t.contains("fullscreen=false")),
+    );
+    let _ = std::fs::remove_dir_all(&base);
     !c.failed()
 }

@@ -158,6 +158,7 @@ struct Mod {
     step_at: u32,
     typing: String,
     rooms_logged: usize,
+    preview_logged: i32, // the colour last logged
 }
 
 struct Global(UnsafeCell<Option<Mod>>);
@@ -920,6 +921,35 @@ fn draw_name_and_color(dc: HDC) {
     }
     let label = format!("Fish colour: {}", COLOR_NAMES[st().color as usize]);
     text(dc, INFO_FONT, POP_X + POP_W / 2, POP_Y + SWATCH_Y + SWATCH + 6, &label, name_color(st().color), 1, 255);
+    draw_preview(dc, &shown);
+}
+
+// The preview: your fish swimming beside the Create and Connect buttons, in the colour
+// picked and with your name over it, as the others will see it.
+const PREVIEW_SPECIES: &str = "resources/angelfish/";
+const PREVIEW_X: i32 = 379; // in the pop-up: the space right of the big buttons
+const PREVIEW_Y: i32 = 146;
+const PREVIEW_SIZE: f32 = 104.0; // the widest the fish is drawn
+
+fn draw_preview(dc: HDC, name: &str) {
+    let Some(swim) = sprites::anim(PREVIEW_SPECIES, "swim").filter(|s| !s.is_empty()) else { return };
+    let t = now();
+    let mut fr = swim[(t / 33) as usize % swim.len()];
+    let c = st().color;
+    if c > 0 && (c as usize) < COLORS.len() {
+        fr = sprites::tinted(fr, COLORS[c as usize]);
+    }
+    let s = (PREVIEW_SIZE / fr.w.max(fr.h) as f32).min(1.0);
+    let (w, h) = ((fr.w as f32 * s) as i32, (fr.h as f32 * s) as i32);
+    // A gentle bob, as if it were treading water.
+    let bob = ((t as f32 / 600.0).sin() * 4.0) as i32;
+    let (cx, cy) = (POP_X + PREVIEW_X, POP_Y + PREVIEW_Y + bob);
+    sprites::draw_frame(dc, &fr, false, cx, cy, w, h, 255);
+    text(dc, INFO_FONT, cx, cy - h / 2 - 18, name, name_color(c), 1, 255);
+    if st().preview_logged != c {
+        st().preview_logged = c;
+        log!("preview: {} fish, {w} x {h}", COLOR_NAMES[c as usize]);
+    }
 }
 
 fn draw_overlay(display: Obj) {
@@ -1316,6 +1346,7 @@ fn init() {
             step_at: 0,
             typing: String::new(),
             rooms_logged: usize::MAX,
+            preview_logged: -1,
         });
     }
     st().save = load_save();

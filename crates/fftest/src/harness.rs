@@ -226,7 +226,16 @@ pub fn swim_mouse(pid: u32, secs: f64) {
     let hwnd = window_of(pid);
     // SAFETY: plain Win32 calls.
     unsafe {
-        SetForegroundWindow(hwnd);
+        // Windows may refuse to switch focus while someone uses the PC: keep asking.
+        let t0 = Instant::now();
+        while GetForegroundWindow() != hwnd && t0.elapsed().as_secs_f64() < 5.0 {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            sleep(0.2);
+        }
+        if GetForegroundWindow() != hwnd {
+            println!("(Windows did not give the host's window the focus; its fish may not follow the mouse)");
+        }
         let mut pt = POINT { x: 0, y: 0 };
         windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
         let t0 = Instant::now();

@@ -13,6 +13,8 @@
 //!   screens  one stage of every backdrop (and Time Attack) fills the wide screen
 //!   bubble   the Game Options bubble, taken apart and rebuilt the way the Online bubble
 //!            is made, matches the game's file
+//!   install  the patcher patches and restores a scratch game folder, adding cnc-ddraw
+//!            when the game has none and keeping a player's own
 //!   all      every test above
 //!
 //! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
@@ -23,7 +25,7 @@ mod tests;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(which) = args.first().cloned() else {
-        eprintln!("usage: fftest online|resume|name|screens|bubble|all [game folder]");
+        eprintln!("usage: fftest online|resume|name|screens|bubble|install|all [game folder]");
         std::process::exit(2);
     };
     let folder = match ffpatch::game_dir(args.get(1).map(String::as_str)) {
@@ -41,6 +43,7 @@ fn main() {
             "name" => tests::name(&folder),
             "screens" => tests::screens(&folder),
             "bubble" => tests::bubble(&folder),
+            "install" => tests::install(&folder),
             _ => {
                 eprintln!("no test called {name}");
                 false
@@ -49,7 +52,8 @@ fn main() {
     };
     let ok = if which == "all" {
         // Every test runs, even after one fails.
-        let results: Vec<bool> = ["bubble", "name", "resume", "screens", "online"].iter().map(|t| run(t)).collect();
+        let results: Vec<bool> =
+            ["bubble", "install", "name", "resume", "screens", "online"].iter().map(|t| run(t)).collect();
         results.iter().all(|&ok| ok)
     } else {
         run(&which)

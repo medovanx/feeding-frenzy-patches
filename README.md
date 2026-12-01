@@ -34,10 +34,10 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 
 The first run backs up `FFArchive.saf` and `FeedingFrenzy.exe` to `.orig` copies. Every run rebuilds the patched files from those backups, so running it again after an update is safe.
 
-Use [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) for a sharp, borderless fullscreen picture (otherwise the game switches your monitor to a low resolution): put its `ddraw.dll` and `ddraw.ini` next to `FeedingFrenzy.exe` and set `fullscreen=true`, `windowed=true` and `maintas=true` in the ini. With the widescreen patch the picture fills a 16:9 screen with no black bars.
+The patcher also adds [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT, a copy is in [`bin/cnc-ddraw`](bin/cnc-ddraw)): it gives the game a sharp, borderless fullscreen picture at your monitor's resolution instead of switching the monitor to 640 x 480, and with the widescreen patch the picture fills a 16:9 screen with no black bars. Its settings are in `ddraw.ini` next to the game. If the game folder already has a `ddraw.dll`, yours is kept, settings and all.
 
 ## Play online
-Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), and click a colour for your fish; the first colour keeps the fish as the game draws it. Then:
+Everyone installs the patch. On the Online screen (the **Online** bubble on the main menu), click the **Name** box to type the name the others see (Enter keeps it), and click a colour for your fish (your fish swims beside the buttons in that colour); the first colour keeps the fish as the game draws it. Then:
 
 1. One player clicks **Online** on the main menu, then **Create**. That opens their room. Windows may ask whether Feeding Frenzy may use the network: allow it (private networks are enough).
 2. The others click **Online**, then **Connect**. The rooms list shows every room on your network with how many are in it (a room holds 5). Click a room to join it.
@@ -64,10 +64,11 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 `fftest` (built with the rest, a copy is in `bin/`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `Patches\bin\fftest.exe <test>`:
 
 - `online` plays a full room: six copies, one creating a room and four joining it from the rooms list. It checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish, each in its player's colour (and tints its own), and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
-- `name` types a new name on the Online screen and picks a colour, and checks that both are kept, that the typing sets off nothing else in the game, and that a restarted game reads them back.
+- `name` types a new name on the Online screen and picks a colour, and checks that both are kept, that the screen shows your fish in that colour, that the typing sets off nothing else in the game, and that a restarted game reads them back.
 - `resume` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
 - `screens` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens.
 - `bubble` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
+- `install` patches and restores a scratch copy of the game folder, and checks that cnc-ddraw is added when the game has none, a player's own is kept, and `--restore` puts everything back.
 - `all` runs them all.
 
 `cargo test` checks the archive reader and writer.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+- The Online screen shows your fish swimming beside the buttons, in the colour picked and with your name over it.
+- cnc-ddraw 7.1.0 (MIT) is bundled in `bin/cnc-ddraw`: the patcher adds it with settings for a sharp borderless fullscreen picture when the game has no `ddraw.dll`, keeps a player's own, and `--restore` takes it away again.
+- `fftest install` checks patching and restoring a scratch game folder.
+
 ## 0.7.0
 - Everything is Rust now (1.100, edition 2024): `ffpatch.exe` replaces the Python tools, `ffmod.dll` is the same DLL rewritten, and `fftest.exe` runs the tests. Players no longer need Python: `bin/` has ready-built copies.
 - The patched game is the same: the patcher builds the same XML, exe bytes and art (the Online bubble within a few levels on a few pixels, the HUD bar within 3 levels from a different JPEG decoder), and the DLL speaks the same protocol.

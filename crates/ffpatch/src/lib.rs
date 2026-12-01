@@ -3,6 +3,7 @@
 //! of the game; nothing from the game is stored in this repo.
 
 pub mod bubble;
+pub mod ddraw;
 pub mod img;
 pub mod online;
 pub mod widescreen;
@@ -110,6 +111,11 @@ pub fn patch(folder: &Path) -> Result<(), String> {
     if !online::install_dll(folder)? {
         println!("Warning: ffmod.dll was not found next to ffpatch.exe; online play will not work");
     }
+    match ddraw::install(folder)? {
+        ddraw::Installed::Added => println!("Added cnc-ddraw (ddraw.dll and ddraw.ini) for a sharp fullscreen picture"),
+        ddraw::Installed::Kept => println!("Kept the ddraw.dll already in the game folder"),
+        ddraw::Installed::NotBundled => println!("Warning: cnc-ddraw was not found next to ffpatch.exe"),
+    }
     println!("Patched: widescreen 854 x 480, online play");
     Ok(())
 }
@@ -122,6 +128,9 @@ pub fn restore(folder: &Path) -> Result<(), String> {
             write(&folder.join(name), &data)?;
             println!("{name} restored");
         }
+    }
+    if ddraw::remove(folder)? {
+        println!("cnc-ddraw removed");
     }
     Ok(())
 }
