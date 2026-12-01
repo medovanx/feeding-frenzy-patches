@@ -76,6 +76,12 @@ SCREENS = {
         _info(124, 238, "New Game") + _info(332, 238, "Time Attack")
         + _small(124, 258, "Go", "onlineGoNew") + _small(332, 258, "Go", "onlineGoTime")
         + BACK.format(back="onlineLeave")),
+    # The same, when the host has a saved race: it can carry on from it.
+    "config/onlinelobbyhostsaved.xml": _screen("OnlineLobbyHostSaved", "Room",
+        _info(84, 238, "New Game") + _info(228, 238, "Saved Race") + _info(372, 238, "Time Attack")
+        + _small(84, 258, "Go", "onlineGoNew") + _small(228, 258, "Go", "onlineGoSaved")
+        + _small(372, 258, "Go", "onlineGoTime")
+        + BACK.format(back="onlineLeave")),
     # A player's view of the room before they are ready, and after.
     "config/onlinelobbyguest.xml": _screen("OnlineLobbyGuest", "Room",
         _small(139, 332, "Ok", "onlineReady") + BACK.format(back="onlineLeave")),

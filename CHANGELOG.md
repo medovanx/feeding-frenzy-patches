@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+- Saved races: each player's game saves the stage, score and lives as each online stage begins (`ffmod.ini`, `[race]`). The host's room then offers Saved Race next to New Game and Time Attack, and everyone starts the host's saved stage with their own saved score and lives. Players see their own saved race in the room.
+- A Continue that arrives while a player's stage is still loading is followed once that stage's start screen is up (slow PCs no longer miss the start).
+- `tools/test_resume.py` checks carrying on from saved races.
+
 ## 0.4.0
 - Online rooms for up to 5 players. Create opens a room; Connect shows the rooms list (every room on your networks, with its player count, full or racing), and a click joins one. The address in `ffmod.ini` is asked too.
 - The room shows who is in it. Players click Ok when ready; the host sees who is and starts the race with Go under New Game or Time Attack. Back leaves the room, or closes it for the host. Online while in a room returns to it.

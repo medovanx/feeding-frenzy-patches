@@ -64,13 +64,13 @@ def make_copy(src: str, dst: str, x: int, y: int) -> None:
             shutil.copyfile(s, d)
     with open(os.path.join(dst, "ddraw.ini"), "w") as f:
         f.write(DDRAW_INI.format(x=x, y=y))
-    log = os.path.join(dst, "ffmod.log")
-    if os.path.exists(log):
-        os.remove(log)
+    for name in ("ffmod.log", "ffmod.ini"):   # a fresh log, and no saved race from an earlier test
+        if os.path.exists(os.path.join(dst, name)):
+            os.remove(os.path.join(dst, name))
 
 
-def start(folder: str, role: str, name: str, players: int = 2) -> subprocess.Popen:
-    env = dict(os.environ, FFMOD_AUTO=role, FFMOD_NAME=name, FFMOD_PLAYERS=str(players))
+def start(folder: str, role: str, name: str, players: int = 2, how: str = "onlineGoNew") -> subprocess.Popen:
+    env = dict(os.environ, FFMOD_AUTO=role, FFMOD_NAME=name, FFMOD_PLAYERS=str(players), FFMOD_START=how)
     if role == "join":
         env["FFMOD_HOST"] = ""  # find the host on the network, as a player would
     return subprocess.Popen([os.path.join(folder, "FeedingFrenzy.exe")], cwd=folder, env=env)
@@ -209,8 +209,10 @@ def main(folder: str) -> int:
         check("the host starts the race and every game follows",
               every(lambda l: "action: newGame (from another player)" in l, guests, 30))
         check("the host continues into the stage and every game follows",
-              every(lambda l: "stage action: stageStart (from another player)" in l, guests, 30))
+              every(lambda l: "stage action: stageStart (from another player)" in l, guests, 45))
         check("all five stages are running", every(lambda l: "playing: " in l, PLAYERS, 30))
+        check("every player's game saves the race as the stage begins",
+              every(lambda l: "saved race: mode 0, stage 0" in l, PLAYERS, 15))
         check("each game shows all five players' scores",
               every(lambda l: "scores: mine" in l and "(5 players)" in l, PLAYERS, 30))
         check("each game draws the other four players' fish",

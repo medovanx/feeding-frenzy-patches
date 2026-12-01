@@ -10,6 +10,8 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 
 ![Racing: the other players' standings under the bar](screenshots/race.png)
 
+![A new room carrying on from a saved race](screenshots/saved-race.png)
+
 ## Status
 
 | Part | State |
@@ -18,6 +20,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Online bubble on the main menu | Done, lettered in the game's own bubble typeface, with the hover glow |
 | Online rooms (LAN, or over a VPN) | Done: create a room or pick one from the rooms list, up to 5 players, Ready, the host starts the race |
 | Racing | Done: everyone's fish in your ocean, live standings, start stages together |
+| Saved races | Done: a new room can carry on from the host's saved stage, everyone with their own score and lives |
 | Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
 
 ## Install
@@ -38,6 +41,8 @@ Everyone installs the patch. Then:
 4. The host clicks **Go** under **New Game** or **Time Attack**, and everyone's game starts it.
 5. On a stage's start screen, the first player to click **Continue** starts it for everyone waiting on that same stage's start screen.
 
+**Saved races.** Every player's game remembers where they got to in their last online race: the stage, and their score and lives as that stage began. Next time, in any room, the host's room shows a third choice, **Saved Race**, with the stage and score it would carry on from. The host clicks **Go** under it and everyone starts the host's saved stage, each with their own saved score and lives (a player with no saved race starts that stage fresh). The save is in `ffmod.ini`, section `[race]`.
+
 While you race, the other players' fish swim in your ocean as see-through ghosts with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
 
 Not on the same network? Use a VPN that puts you on one network (Radmin VPN, ZeroTier and the like); the rooms list finds rooms over it too. If a room still does not show up, put the host's address in `ffmod.ini` next to `FeedingFrenzy.exe` and the rooms list asks that address too:
@@ -52,6 +57,7 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
 ## Tests
 - `python Patches/tools/test_online.py` plays a full room on this PC: it starts six windowed copies of the patched game (in `%TEMP%\ffmod-test`), one creating a room and four joining it from the rooms list, and checks that they all join and get ready, that a sixth player is told the room is full, that everyone's race and stage start with the host's, that each game draws the other four fish and shows all five scores, and that everyone notices when a player leaves and when the host closes the room.
+- `python Patches/tools/test_resume.py` gives two copies a saved race (different stages, scores and lives), opens a room and starts the Saved Race, and checks that both start the host's stage, each with their own score and lives, start the stage together, and save it again.
 - `python Patches/tools/test_screens.py` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens (in `%TEMP%\ffmod-screens`).
 - `python Patches/tools/check_bubble.py` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
 

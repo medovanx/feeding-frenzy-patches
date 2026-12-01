@@ -30,6 +30,7 @@ using HideScreenFn = void(__thiscall*)(void* app, void* screen, float fade);  //
 using SetListenerFn = void(__thiscall*)(void* screen, void* listener);        // 0x44aa80
 using ActionFn = void(__thiscall*)(void* self, Str action);                   // 0x42f190
 using PresentFn = void(__thiscall*)(void* display);                           // 0x474db0
+using StartGameFn = void(__thiscall*)(void* app, int mode, int stage);        // 0x42ee90
 
 inline StrAssignFn StrAssign = (StrAssignFn)0x403b70;
 inline FreeFn Free = (FreeFn)0x462dad;
@@ -38,6 +39,9 @@ inline ScreenCtorFn ScreenCtor = (ScreenCtorFn)0x44b530;
 inline ShowScreenFn ShowScreen = (ShowScreenFn)0x42ba60;
 inline HideScreenFn HideScreen = (HideScreenFn)0x42baf0;
 inline SetListenerFn SetListener = (SetListenerFn)0x44aa80;
+// Start a game (mode 0 normal, 1 time attack) at a stage (index in the stage manifest):
+// resets the score keeper, sets the mode and loads the stage start screen.
+inline StartGameFn StartGame = (StartGameFn)0x42ee90;
 
 constexpr uintptr_t kAppPtr = 0x4c0880;          // the App object
 constexpr uintptr_t kActionSlot = 0x4a663c;      // vtable slot: App::onAction(std::string)
@@ -48,7 +52,10 @@ constexpr uint32_t kScreenSize = 0x154;          // size of a plain XML screen o
 // App fields.
 constexpr int kAppState = 0x54;   // 4 = playing a stage
 constexpr int kAppStage = 0x20;   // the stage manager while playing
-constexpr int kAppScore = 0x58;   // the score keeper; the score is its int at +4 (see 0x4328ed)
+constexpr int kAppScore = 0x58;   // the score keeper (see 0x4356a0): lives, score, two more ints, then the mode
+constexpr int kKeeperInts = 5;    // what a saved race keeps of it: lives, score, +8, +0xc (6000 at start), +0x10
+constexpr int kKeeperMode = 0x14;
+constexpr int kAppStageIndex = 0x1e4;   // the stage being played, as an index in the stage manifest
 // Stage manager fields.
 constexpr int kStagePlayer = 0x128;
 constexpr int kStageLayer = 0x124;      // the layer the fish swim in; its +0x2c/+0x30 is the scroll
@@ -93,6 +100,11 @@ inline void* Stage() {
 inline void* Player() {
     void* st = Stage();
     return st ? Field<void*>(st, kStagePlayer) : nullptr;
+}
+
+inline int* Keeper() {
+    void* app = App();
+    return app ? Field<int*>(app, kAppScore) : nullptr;
 }
 
 inline int Score() {

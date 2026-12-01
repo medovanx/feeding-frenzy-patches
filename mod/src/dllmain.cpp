@@ -64,13 +64,54 @@ void Toast(const std::string& s, DWORD ms = 3000) {
 
 void RunAction(const std::string& action);
 
+// ---- saved race -------------------------------------------------------------------
+
+// Each player's game keeps where they got to in their last online race (ffmod.ini,
+// [race]): the stage and the score keeper as that stage began. The host's Saved Race
+// starts everyone at the host's saved stage, each with their own saved score and lives.
+std::string g_ini;   // ffmod.ini, ANSI path
+
+struct SavedRace {
+    bool ok = false;
+    int mode = 0, stage = 0;
+    int keeper[game::kKeeperInts] = {};
+    std::string stageName;
+};
+SavedRace g_save;
+
+SavedRace LoadSave() {
+    SavedRace s;
+    char v[128];
+    auto num = [&](const char* key, int def) { return (int)GetPrivateProfileIntA("race", key, def, g_ini.c_str()); };
+    s.stage = num("stage", -1);
+    s.mode = num("mode", 0);
+    const char* keys[game::kKeeperInts] = {"lives", "score", "keeper2", "keeper3", "keeper4"};
+    for (int i = 0; i < game::kKeeperInts; i++) s.keeper[i] = num(keys[i], 0);
+    GetPrivateProfileStringA("race", "stageName", "", v, sizeof v, g_ini.c_str());
+    s.stageName = v;
+    s.ok = s.stage >= 0 && (s.mode == 0 || s.mode == 1) && s.keeper[0] > 0;
+    return s;
+}
+
+void WriteSave(const SavedRace& s) {
+    auto put = [&](const char* key, int v) { WritePrivateProfileStringA("race", key, std::to_string(v).c_str(), g_ini.c_str()); };
+    put("stage", s.stage);
+    put("mode", s.mode);
+    const char* keys[game::kKeeperInts] = {"lives", "score", "keeper2", "keeper3", "keeper4"};
+    for (int i = 0; i < game::kKeeperInts; i++) put(keys[i], s.keeper[i]);
+    WritePrivateProfileStringA("race", "stageName", s.stageName.c_str(), g_ini.c_str());
+    g_save = s;
+    g_save.ok = true;
+}
+
 // ---- online screens -----------------------------------------------------------------
 
 // The pop-ups, made by tools/online.py. Only one is shown at a time.
-enum Screen { kNoScreen, kOnline, kRooms, kLobbyHost, kLobbyGuest, kLobbyReady, kScreenCount };
+enum Screen { kNoScreen, kOnline, kRooms, kLobbyHost, kLobbyHostSaved, kLobbyGuest, kLobbyReady, kScreenCount };
 const char* const kScreenFiles[kScreenCount] = {
     nullptr, "config\\onlineScreen.xml", "config\\onlineRooms.xml", "config\\onlineLobbyHost.xml",
-    "config\\onlineLobbyGuest.xml", "config\\onlineLobbyReady.xml"};
+    "config\\onlineLobbyHostSaved.xml", "config\\onlineLobbyGuest.xml", "config\\onlineLobbyReady.xml"};
+bool IsHostLobby(int s) { return s == kLobbyHost || s == kLobbyHostSaved; }
 void* g_screens[kScreenCount] = {};
 Screen g_shown = kNoScreen;
 std::vector<net::Room> g_roomsShown;   // the rows on the rooms screen, as last drawn
@@ -100,7 +141,7 @@ void ShowScreen(Screen s) {
 
 void ShowOnlineHome() {
     switch (net::GetRole()) {
-    case net::Role::Host: ShowScreen(kLobbyHost); break;
+    case net::Role::Host: ShowScreen(g_save.ok ? kLobbyHostSaved : kLobbyHost); break;
     case net::Role::Guest: ShowScreen(g_ready ? kLobbyReady : kLobbyGuest); break;
     case net::Role::Browsing: ShowScreen(kRooms); break;
     default: ShowScreen(kOnline);
@@ -115,7 +156,7 @@ bool OnAction(const std::string& a) {
     }
     if (a == "onlineHost") {
         net::HostStart(g_name);
-        ShowScreen(kLobbyHost);
+        ShowOnlineHome();
         return true;
     }
     if (a == "onlineJoin") {
@@ -143,6 +184,10 @@ bool OnAction(const std::string& a) {
     if (a == "onlineGoNew" || a == "onlineGoTime") {
         HideScreen();
         RunAction(a == "onlineGoNew" ? "newGame" : "timeGame");
+        return true;
+    }
+    if (a == "onlineGoSaved") {
+        if (g_save.ok) RunAction("resume|" + std::to_string(g_save.mode) + "|" + std::to_string(g_save.stage));
         return true;
     }
     if (a == "onlineLeave") {
@@ -200,12 +245,67 @@ void RunStageAction(const std::string& action) {
     StageActionHook(standIn, nullptr, game::MakeStr(action.c_str()));
 }
 
+// The host's Saved Race: everyone starts the host's saved stage, with their own saved
+// score and lives when they have a saved race in the same mode (a fresh start otherwise).
+void Resume(int mode, int stage) {
+    if (net::GetRole() == net::Role::Host && !g_runningRemote) {
+        net::SetRacing(true);
+        net::SendAction("resume|" + std::to_string(mode) + "|" + std::to_string(stage));
+    }
+    if (g_runningRemote && g_playing) {
+        LOG("not resuming: a stage is being played here");
+        return;
+    }
+    HideScreen();
+    game::StartGame(game::App(), mode, stage);
+    int* k = game::Keeper();
+    if (k && g_save.ok && g_save.mode == mode) memcpy(k, g_save.keeper, sizeof g_save.keeper);
+    LOG("resumed race: mode %d, stage %d, score %d, lives %d", mode, stage, k ? k[1] : 0, k ? k[0] : 0);
+}
+
+// A Continue from another player that arrived while this game was still loading.
+std::string g_followStage;
+DWORD g_followSince = 0;
+
+void FollowLate() {
+    if (g_followStage.empty()) return;
+    static DWORD seen = 0;
+    DWORD now = GetTickCount();
+    if (g_playing || now - g_followSince > 30000) {
+        g_followStage.clear();
+        return;
+    }
+    if (CurrentStageName() != g_followStage) {
+        seen = 0;
+        return;
+    }
+    if (!seen) seen = now;
+    if (now - seen < 700) return;   // let the start screen finish appearing
+    LOG("following into %s after loading", g_followStage.c_str());
+    g_followStage.clear();
+    seen = 0;
+    g_runningRemote = true;
+    RunStageAction("stageStart");
+    g_runningRemote = false;
+}
+
 void RunAction(const std::string& action) {
+    if (action.rfind("resume|", 0) == 0) {
+        int mode = 0, stage = 0;
+        if (sscanf_s(action.c_str() + 7, "%d|%d", &mode, &stage) == 2 && (mode == 0 || mode == 1) && stage >= 0 && stage < 100)
+            Resume(mode, stage);
+        return;
+    }
     if (action.rfind("stageStart|", 0) == 0) {
         // Another player continued into a stage: follow only from that stage's start screen.
         std::string stage = action.substr(11);
         if (!g_playing && CurrentStageName() == stage) RunStageAction("stageStart");
-        else LOG("not following into %s (here: %s, %s)", stage.c_str(), CurrentStageName().c_str(), g_playing ? "playing" : "not playing");
+        else if (!g_playing && CurrentStageName().empty()) {
+            // Still loading (a slow PC): follow once this stage's start screen is up.
+            g_followStage = stage;
+            g_followSince = GetTickCount();
+            LOG("will follow into %s once it has loaded", stage.c_str());
+        } else LOG("not following into %s (here: %s, %s)", stage.c_str(), CurrentStageName().c_str(), g_playing ? "playing" : "not playing");
         return;
     }
     if (IsStageAction(action)) {
@@ -390,10 +490,16 @@ void DrawLobby(HDC dc) {
         DrawGameText(dc, kInfoFont, cx, kPopY + 240, "Click Ok when you're ready. " + net::HostName() + " starts the race.", kWhite, 1);
     if (g_shown == kLobbyReady)
         DrawGameText(dc, kInfoFont, cx, kPopY + 240, "You're ready. Waiting for " + net::HostName() + " to start the race...", kGreen, 1);
-    if (g_shown == kLobbyHost && roster.size() > 1) {
+    std::string saved = g_save.ok ? ShortStage(g_save.stageName) + (g_save.mode == 1 ? " (Time Attack)" : "") + ", " +
+                                        FormatScore(g_save.keeper[1]) + " points"
+                                  : "";
+    if ((g_shown == kLobbyGuest || g_shown == kLobbyReady) && g_save.ok)
+        DrawGameText(dc, kInfoFont, cx, kPopY + 266, "Your saved race: " + saved, kGold, 1);
+    if (g_shown == kLobbyHostSaved) DrawGameText(dc, kInfoFont, kPopX + 228, kPopY + 302, saved, kGold, 1);
+    if (IsHostLobby(g_shown) && roster.size() > 1) {
         char line[64];
         sprintf_s(line, "%d of %d ready", ready, (int)roster.size() - 1);
-        DrawGameText(dc, kInfoFont, cx, kPopY + 304, line, ready == (int)roster.size() - 1 ? kGreen : kWhite, 1);
+        DrawGameText(dc, kInfoFont, kPopX + 60, kPopY + 342, line, ready == (int)roster.size() - 1 ? kGreen : kWhite, 0);
     }
 }
 
@@ -414,6 +520,7 @@ void DrawOverlay(void* display) {
     }
     case kRooms: DrawRooms(dc); break;
     case kLobbyHost:
+    case kLobbyHostSaved:
     case kLobbyGuest:
     case kLobbyReady: DrawLobby(dc); break;
     default:
@@ -471,10 +578,25 @@ void WatchStage() {
         return;
     }
     float x = game::Field<float>(p, game::kPosX), y = game::Field<float>(p, game::kPosY);
+    // The score keeper as the stage begins (kept while its start screen is up).
+    static SavedRace atStart;
+    int* k = game::Keeper();
+    if (!playing && k) {
+        memcpy(atStart.keeper, k, sizeof atStart.keeper);
+        atStart.mode = *(int*)((char*)k + game::kKeeperMode);
+        atStart.stage = game::Field<int>(game::App(), game::kAppStageIndex);
+    }
     if (!playing && (fabsf(x - lx) > 0.5f || fabsf(y - ly) > 0.5f) && lx != 0) {
         playing = true;
         const game::Str& name = *(game::Str*)((char*)game::Stage() + game::kStageName);
         LOG("playing: %s", name.c_str());
+        // In an online race, remember this stage so the next room can carry on from it.
+        if (net::Connected() && k && atStart.keeper[0] > 0) {
+            atStart.stageName = name.c_str();
+            WriteSave(atStart);
+            LOG("saved race: mode %d, stage %d (%s), score %d, lives %d", atStart.mode, atStart.stage, name.c_str(),
+                atStart.keeper[1], atStart.keeper[0]);
+        }
     }
     static DWORD since = 0;
     if (!playing) since = 0;
@@ -503,7 +625,7 @@ void WatchRoom() {
         ShowScreen(kOnline);
     }
     // Back in the lobby: the race is over and the room shows as open again.
-    if (g_shown == kLobbyHost) net::SetRacing(false);
+    if (IsHostLobby(g_shown)) net::SetRacing(false);
 }
 
 void Tour() {
@@ -532,6 +654,7 @@ void Tour() {
 }
 
 int g_autoPlayers = 2;   // FFMOD_PLAYERS: the host starts the race when this many are in and ready
+std::string g_autoStart = "onlineGoNew";   // FFMOD_START: which Go the host clicks
 
 void AutoPilot() {
     // FFMOD_AUTO=host|join: used by tools/test_online.py to play every side on one PC.
@@ -558,7 +681,7 @@ void AutoPilot() {
             step = 3;
         }
     } else if (step == 3 && GetTickCount() - at > 2500) {
-        RunAction("onlineGoNew");
+        RunAction(g_autoStart);
         at = GetTickCount();
         step = 4;
     } else if (step == 4 && GetTickCount() - at > 5000) {
@@ -585,6 +708,7 @@ void __fastcall PresentHook(void* display, void* /*edx*/) {
         RunAction(a);
         g_runningRemote = false;
     }
+    FollowLate();
     if (!g_auto.empty()) AutoPilot();
     if (net::Connected()) SendMyState();
     WatchStage();
@@ -613,6 +737,8 @@ void Init(HMODULE self) {
 
     char ini[MAX_PATH];
     WideCharToMultiByte(CP_ACP, 0, (g_dir + L"ffmod.ini").c_str(), -1, ini, MAX_PATH, nullptr, nullptr);
+    g_ini = ini;
+    g_save = LoadSave();
     char buf[256];
     DWORD nameLen = sizeof buf;
     if (!GetUserNameA(buf, &nameLen)) strcpy_s(buf, "Player");
@@ -625,7 +751,9 @@ void Init(HMODULE self) {
     if (GetEnvironmentVariableA("FFMOD_NAME", v, sizeof v)) g_name = v;
     if (GetEnvironmentVariableA("FFMOD_HOST", v, sizeof v)) g_hostAddress = v;
     if (GetEnvironmentVariableA("FFMOD_PLAYERS", v, sizeof v)) g_autoPlayers = atoi(v);
+    if (GetEnvironmentVariableA("FFMOD_START", v, sizeof v)) g_autoStart = v;
     LOG("ffmod loaded: name=%s host=%s auto=%s", g_name.c_str(), g_hostAddress.c_str(), g_auto.c_str());
+    if (g_save.ok) LOG("saved race: mode %d, stage %d (%s), score %d, lives %d", g_save.mode, g_save.stage, g_save.stageName.c_str(), g_save.keeper[1], g_save.keeper[0]);
 
     if (!archive::Open(g_dir + L"FFArchive.saf")) LOG("could not read FFArchive.saf");
 
