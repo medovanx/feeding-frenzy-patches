@@ -205,6 +205,7 @@ struct Mod {
     body_fish: Obj, // the player fish being built with another species' body
     body: Body,
     sea: sea::Sea,
+    bitten: BTreeMap<i32, u32>, // when each player was last bitten by us
     orig_wnd_proc: isize,
     wnd_unicode: bool,
     running_remote: bool, // an action another player asked for is being run
@@ -673,6 +674,24 @@ fn follow_late() {
 }
 
 fn run_action(action: &str) {
+    if let Some(rest) = action.strip_prefix("ateplayer|") {
+        let mut it = rest.split('|').map(|v| v.parse::<i32>());
+        if let (Some(Ok(eater)), Some(Ok(victim))) = (it.next(), it.next())
+            && eater == net::my_id()
+        {
+            ate_player(victim);
+        }
+        return;
+    }
+    if let Some(rest) = action.strip_prefix("bite|") {
+        let mut it = rest.split('|').map(|v| v.parse::<i32>());
+        if let (Some(Ok(victim)), Some(Ok(eater))) = (it.next(), it.next())
+            && victim == net::my_id()
+        {
+            bitten_by(eater);
+        }
+        return;
+    }
     if let Some(rest) = action.strip_prefix("ate|") {
         // A player ate one of the shared sea's fish.
         let mut it = rest.split('|').map(|v| v.parse::<usize>());
@@ -1115,6 +1134,104 @@ fn draw_overlay(display: Obj) {
 
 // ---- every frame ----------------------------------------------------------------------
 
+// ---- players eating each other ---------------------------------------------------------
+
+// In a room, a fish clearly bigger than another player's eats it when its mouth reaches
+// it: the eater's game sees the bite (the other fish is a ghost there) and says so
+// ("bite|victim|eater"); the victim's game then runs the game's own death for its fish
+// (PlayerFish +0x148, 0x413100, as when a big fish eats it: no bite while invincible or
+// shielded, else a life lost and a respawn), and the eater gets the points.
+const BITE_SIZE: f32 = 1.2; // how much bigger the eater must be
+const BITE_POINTS: i32 = 100;
+const BITE_AGAIN_MS: u32 = 3000; // a player can be bitten again after this
+type BeEatenFn = unsafe extern "thiscall" fn(Obj, Obj) -> u32;
+
+/// A fish's size on screen: its art's size times its scale.
+fn fish_size(species: i32, stage: &str, scale: f32) -> Option<(f32, f32)> {
+    let swim = sprites::anim(&species_art(species, stage), "swim")?;
+    let f = swim.first()?;
+    Some((f.w as f32 * scale.abs(), f.h as f32 * scale.abs()))
+}
+
+fn check_bites() {
+    let p = game::player();
+    if p.is_null() || !st().playing || !net::connected() {
+        return;
+    }
+    let here = game::stage_name();
+    let my_species = if st().species > 0 { st().species } else { 0 };
+    let (x, y, sx): (f32, f32, f32) = (field(p, game::POS_X), field(p, game::POS_Y), field(p, game::SCALE_X));
+    let Some((mw, mh)) = fish_size(my_species, &here, sx) else { return };
+    if mw < 1.0 || mh < 1.0 {
+        return; // not in play (dying or respawning)
+    }
+    // The mouth: the front of the fish (scaleX < 0: facing right).
+    let ahead = if sx < 0.0 { 0.35 } else { -0.35 } * mw;
+    let (mut x, mut y) = (x, y);
+    if std::env::var("FFMOD_CHASE").is_ok()
+        && let Some(o) = net::remotes().into_iter().find(|o| o.state.alive != 0 && o.state.stage_name() == here)
+    {
+        // FFMOD_CHASE (fftest bite): swim our mouth onto the first other player.
+        (x, y) = (o.state.x - ahead, o.state.y);
+        type SetPos = unsafe extern "thiscall" fn(Obj, f32, f32);
+        // SAFETY: the fish's own setPosition.
+        unsafe { std::mem::transmute::<usize, SetPos>(game::virtual_fn(p, 0x18))(p, x, y) };
+    }
+    let mouth = (x + ahead, y);
+    let t = now();
+    for o in net::remotes() {
+        let r = &o.state;
+        if o.age_ms > 500 || r.alive == 0 || r.stage_name() != here {
+            continue;
+        }
+        let Some((w, h)) = fish_size(o.species, &here, r.sy) else { continue };
+        if mw * mh < BITE_SIZE * BITE_SIZE * w * h {
+            continue;
+        }
+        if (mouth.0 - r.x).abs() > 0.35 * w || (mouth.1 - r.y).abs() > 0.3 * h {
+            continue;
+        }
+        if st().bitten.get(&o.id).is_some_and(|at| t.wrapping_sub(*at) < BITE_AGAIN_MS) {
+            continue;
+        }
+        st().bitten.insert(o.id, t);
+        net::send_action(&format!("bite|{}|{}", o.id, net::my_id()));
+        log!("bit {} ({:.0} x {:.0} against your {:.0} x {:.0})", o.name, w, h, mw, mh);
+    }
+}
+
+/// Another player's fish ate ours.
+fn bitten_by(eater: i32) {
+    let p = game::player();
+    if p.is_null() {
+        return;
+    }
+    // The game's death wants the fish that ate ours: any fish of the sea stands in (the
+    // eater itself is in another game).
+    let stage = game::stage();
+    let stand_in = sea::any_fish(stage).unwrap_or(p);
+    // SAFETY: PlayerFish::beEaten(eater), as the game calls it.
+    let eaten = unsafe { std::mem::transmute::<usize, BeEatenFn>(game::virtual_fn(p, 0x148))(p, stand_in) } & 0xff != 0;
+    let name = net::roster().iter().find(|q| q.id == eater).map(|q| q.name.clone()).unwrap_or_default();
+    log!("eaten by {name}{}", if eaten { "" } else { " (no: invincible or shielded)" });
+    if eaten {
+        toast(&format!("{name} ate you!"));
+        net::send_action(&format!("ateplayer|{eater}|{}", net::my_id()));
+    }
+}
+
+/// Our bite was a kill: the points, once the other player's game has said so.
+fn ate_player(victim: i32) {
+    let k = game::keeper();
+    if !k.is_null() {
+        // SAFETY: the score keeper's score.
+        unsafe { *k.add(1) += BITE_POINTS };
+    }
+    let name = net::roster().iter().find(|q| q.id == victim).map(|q| q.name.clone()).unwrap_or_default();
+    log!("you ate {name}");
+    toast(&format!("You ate {name}!"));
+}
+
 fn send_my_state() {
     let t = now();
     if t.wrapping_sub(st().last_send) < 50 {
@@ -1336,6 +1453,7 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
         send_my_state();
     }
     watch_stage();
+    check_bites();
     // The shared sea (taken out while it runs: it calls into the game).
     let mut sea = std::mem::take(&mut st().sea);
     sea.tick(now(), st().playing);
@@ -1502,6 +1620,7 @@ fn init() {
             body_fish: std::ptr::null_mut(),
             body: Body::default(),
             sea: sea::Sea::default(),
+            bitten: BTreeMap::new(),
             orig_wnd_proc: 0,
             wnd_unicode: false,
             running_remote: false,

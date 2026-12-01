@@ -588,3 +588,46 @@ pub fn sea(folder: &Path) -> bool {
     }
     !c.failed()
 }
+
+/// Players eating each other: the host plays an Orca (bigger) and swims its mouth onto the
+/// other player's Angel (FFMOD_CHASE); the host gets the points and the Angel is eaten in
+/// its own game (a life lost, unless it is still invincible from the stage start).
+pub fn bite(folder: &Path) -> bool {
+    let base = temp("ffmod-bite");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let env = vec![("FFMOD_SPECIES", "5".to_string()), ("FFMOD_CHASE", "1".to_string())];
+    let mut host = start(&dirs["Host"], Start { env, ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann =
+        start(&dirs["Ann"], Start { env: vec![("FFMOD_SPECIES", "1".to_string())], ..Start::new("join", "Ann") });
+    let mut c = Checks::default();
+    c.check(
+        "both stages are running",
+        wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    c.check("the bigger fish bites the other player", wait_for(|| log("Host").contains("bit Ann"), 30.0));
+    c.check(
+        "the other player's game runs the death for its fish",
+        wait_for(|| log("Ann").lines().any(|l| l.contains("eaten by Host") && !l.contains("(no:")), 40.0),
+    );
+    c.check(
+        "the eater gets the points only for a kill (not while the other is invincible)",
+        wait_for(|| log("Host").contains("you ate Ann"), 10.0)
+            && log("Host").matches("you ate Ann").count()
+                == log("Ann").lines().filter(|l| l.contains("eaten by Host") && !l.contains("(no:")).count(),
+    );
+    sleep(1.0);
+    screenshot(host.id(), &base.join("host.png"));
+    screenshot(ann.id(), &base.join("ann.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}

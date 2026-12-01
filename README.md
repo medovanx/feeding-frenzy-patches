@@ -24,7 +24,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Racing | Done: everyone's fish in your ocean, live standings, start stages together |
 | Saved races | Done: a new room can carry on from the host's saved stage, everyone with their own score and lives |
 | Name, fish colour and species | Done: picked on the Online screen with a preview; your fish is that colour and species in your game and everyone else's |
-| Other players' fish sharing one ocean for real | Not possible without rewriting the game: it is built around one player (see [docs/reverse-engineering.md](docs/reverse-engineering.md)) |
+| One shared sea | First version: the host runs the fish and every sea shows them; eaten fish leave every sea; players eat each other |
 
 ## Install
 1. Download `FeedingFrenzyPatches-vX.Y.Z.exe` from the latest [release](../../releases/latest).
@@ -48,7 +48,7 @@ Everyone installs the patch. On the Online screen (the **Online** bubble on the 
 
 **Saved races.** Every player's game remembers where they got to in their last online race: the stage, and their score and lives as that stage began. Next time, in any room, the host's room shows a third choice, **Saved Race**, with the stage and score it would carry on from. The host clicks **Go** under it and everyone starts the host's saved stage, each with their own saved score and lives (a player with no saved race starts that stage fresh). The save is in `ffmod.ini`, section `[race]`.
 
-While you race, your fish is your colour and species, with that species' mouth and size to be hit at (the stage's speed stays, so the race is fair), and the other players' fish swim in your ocean as see-through ghosts in their colours and species, with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
+Everyone shares one sea: the host's game runs the fish, and every player's sea shows the same fish in the same places; a fish someone eats is gone for everyone. A fish at least 20% bigger than another player's can eat that player: they lose a life (unless they are still invincible after starting or respawning) and the eater gets 100 points. While you race, your fish is your colour and species, with that species' mouth and size to be hit at (the stage's speed stays, so the race is fair), and the other players' fish swim in your ocean as see-through ghosts in their colours and species, with their names over them, and the standings (everyone's score, best first) are on the right under the bar. You each eat, grow and finish stages on your own; when someone is on a different stage, the standings say which. **Back** in the room leaves it (for the host, it closes the room). Clicking **Online** while you are in a room takes you back to it, and the host can start the next race from there.
 
 Not on the same network? Use a VPN that puts you on one network (Radmin VPN, ZeroTier and the like); the rooms list finds rooms over it too. If a room still does not show up, put the host's address in `ffmod.ini` next to `FeedingFrenzy.exe` and the rooms list asks that address too:
 
@@ -71,6 +71,8 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 - `screens` starts one stage of every backdrop (and Time Attack), checks that each fills the wide screen, and saves screenshots of the start, playing and pause screens.
 - `bubble` rebuilds the Game Options bubble from its cut letters and compares it with the game's file.
 - `species` plays a stage with each of the seven species as your fish.
+- `sea` races two games and checks their seas have the same fish, and that a fish one player eats leaves the other's sea.
+- `bite` has a bigger fish swim onto another player's and checks the other player loses a life and the eater gets the points.
 - `install` patches and restores a scratch copy of the game folder, and checks that cnc-ddraw is added when the game has none, a player's own is kept, and `--restore` puts everything back.
 - `all` runs them all.
 

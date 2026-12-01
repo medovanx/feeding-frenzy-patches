@@ -273,3 +273,11 @@ pub fn eaten_elsewhere(spawner: usize, slot: usize) {
         log!("sea: fish {spawner}.{slot} was eaten by another player");
     }
 }
+
+/// Any fish of the stage's pools (a stand-in where the game wants some fish).
+pub fn any_fish(stage: Obj) -> Option<Obj> {
+    if stage.is_null() {
+        return None;
+    }
+    pools(stage).into_iter().flat_map(|(_, p)| p).next()
+}

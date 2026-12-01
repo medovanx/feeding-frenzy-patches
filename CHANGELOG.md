@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
-- Shared sea, first version: in a room the host's game runs the fish and every other player's sea shows the same fish in the same places (their own spawners are switched off). A fish eaten in any game is gone from every sea. Players eating each other comes next.
+- Shared sea, first version: in a room the host's game runs the fish and every other player's sea shows the same fish in the same places (their own spawners are switched off). A fish eaten in any game is gone from every sea.
+- Players eat each other: a fish at least 20% bigger than another player's eats it when its mouth reaches it. The eaten player's game runs the game's own death (a life lost and a respawn; no bite while invincible or shielded), and the eater gets 100 points once that happens. A player can be bitten again after 3 seconds.
+- `fftest bite` checks a bigger fish eating another player.
 - `fftest sea` checks two games share their fish and eaten fish.
 - `FFMOD_DUMP=1` logs the stage's fish and spawners (a development aid).
 
