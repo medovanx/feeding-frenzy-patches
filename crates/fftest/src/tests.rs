@@ -91,7 +91,7 @@ pub fn online(folder: &Path) -> bool {
             && wait_for(|| guests.iter().all(|n| log("Host").contains(&format!("{n} joined the room"))), 10.0),
     );
     c.check(
-        "everyone clicks Ok and the host sees them all ready",
+        "everyone clicks Ready and the host sees them all ready",
         wait_for(|| log("Host").contains("auto: everyone is ready (5 players)"), 30.0),
     );
     shot(&procs, "Host", "lobby-host.png");
