@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+- Joining a race already on: a player who joins a room while the host races is sent straight to the host's stage (with a fresh score), and Continue puts them in the shared sea.
+- `fftest latejoin` checks it.
+
 ## 0.13.1
 - On a stage's start screen, a line under Continue shows who waits there with you and who is still racing (and on which stage), so you can wait for them: Continue starts everyone waiting there.
 - `fftest chat` also checks each player sees the other waiting on the start screen.

@@ -808,3 +808,41 @@ pub fn pause(folder: &Path) -> bool {
     }
     !c.failed()
 }
+
+/// Joining a race already on: the host races alone, Ann joins the room later and is sent
+/// straight to the host's stage, and plays it in the host's sea.
+pub fn latejoin(folder: &Path) -> bool {
+    let base = temp("ffmod-latejoin");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start { players: 1, ..Start::new("host", "Host") });
+    let mut c = Checks::default();
+    c.check("the host races alone", wait_for(|| log("Host").contains("playing: "), 60.0));
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    c.check(
+        "a player who joins now is sent to the host's stage",
+        wait_for(
+            || log("Host").contains("Ann joined mid-race") && log("Ann").contains("joined the race at stage 0"),
+            60.0,
+        ),
+    );
+    // On the start screen she clicks Continue (the test plays her click).
+    c.check(
+        "she plays the host's stage, in the host's sea",
+        wait_for(
+            || log("Ann").contains("playing: Stage 1") && log("Ann").contains("sea: following the host's sea"),
+            60.0,
+        ),
+    );
+    screenshot(ann.id(), &base.join("ann.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}

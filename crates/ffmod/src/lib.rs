@@ -213,6 +213,8 @@ struct Mod {
     say_at: u32,
     last_state: i32,
     host_paused: bool,
+    late_at: u32,
+    in_race: Vec<i32>, // the host's side: players who are in the race (or were sent to it)
     waiting_logged: String,
     was_paused: bool,
     pause_test_at: u32,
@@ -893,6 +895,10 @@ fn follow_late() {
 }
 
 fn run_action(action: &str) {
+    if let Some(rest) = action.strip_prefix("latejoin|") {
+        late_join(rest);
+        return;
+    }
     if let Some(v) = action.strip_prefix("pause|") {
         host_pause(v == "1");
         return;
@@ -1698,6 +1704,43 @@ fn watch_room() {
     if st().shown.is_host_lobby() {
         net::set_racing(false);
     }
+    // The host racing: a player who joins now goes straight to the host's stage.
+    if net::role() == net::Role::Host && net::connected() {
+        let ids: Vec<i32> = net::roster().iter().map(|p| p.id).filter(|id| *id != 0).collect();
+        if game::stage().is_null() {
+            st().in_race = ids; // joined before the race: they start it with everyone
+        } else {
+            for id in ids {
+                if !st().in_race.contains(&id) {
+                    st().in_race.push(id);
+                    let k = game::keeper();
+                    let mode = if k.is_null() { 0 } else { field::<i32>(k as Obj, game::KEEPER_MODE) };
+                    let stage: i32 = field(game::app(), game::APP_STAGE_INDEX);
+                    log!(
+                        "{} joined mid-race: sent to stage {stage}",
+                        net::roster().iter().find(|p| p.id == id).map_or("?".into(), |p| p.name.clone())
+                    );
+                    net::send_action(&format!("latejoin|{id}|{mode}|{stage}"));
+                }
+            }
+        }
+    } else {
+        st().in_race.clear();
+    }
+}
+
+/// The host sent this game, just joined, to the stage the room is racing.
+fn late_join(rest: &str) {
+    let v: Vec<i32> = rest.split('|').filter_map(|s| s.parse().ok()).collect();
+    let [id, mode, stage] = v[..] else { return };
+    if id != net::my_id() || st().playing || !(mode == 0 || mode == 1) || !(0..100).contains(&stage) {
+        return;
+    }
+    hide_screen();
+    game::start_game(mode, stage);
+    st().late_at = now();
+    log!("joined the race at stage {stage}");
+    toast("The race is on: Continue to join it");
 }
 
 fn post_key(c: u8) {
@@ -1845,6 +1888,10 @@ fn auto_pilot() {
         run_action(&how);
         st().step_at = now();
         st().step = 4;
+    } else if auto == "join" && st().late_at != 0 && now().wrapping_sub(st().late_at) > 3000 {
+        // Sent to a race already on: Continue into it.
+        st().late_at = 0;
+        run_action("stageStart");
     } else if step == 4 && since > 5000 {
         run_action("stageStart");
         st().step = 5;
@@ -2064,6 +2111,8 @@ fn init() {
             say_at: 0,
             last_state: -1,
             host_paused: false,
+            in_race: Vec::new(),
+            late_at: 0,
             waiting_logged: String::new(),
             was_paused: false,
             pause_test_at: 0,
