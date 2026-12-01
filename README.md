@@ -62,6 +62,8 @@ host=192.168.1.20   ; also look for a room at this address
 
 The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 
+Trying it on two PCs for the first time? [docs/two-pc-test.md](docs/two-pc-test.md) is a 15-minute checklist, and says what to send when something does not work.
+
 ## Tests
 `fftest` (built with the rest, in `target\i686-pc-windows-msvc\release`) plays the patched game on this PC with windowed copies in `%TEMP%`, and saves screenshots next to them. Run `fftest <test>`:
 
@@ -73,6 +75,7 @@ The game uses UDP port 47321 (to find rooms) and TCP port 47322 (in a room).
 - `species` plays a stage with each of the seven species as your fish.
 - `sea` races two games and checks their seas have the same fish, and that a fish one player eats leaves the other's sea.
 - `bite` has a bigger fish swim onto another player's and checks the other player loses a life and the eater gets the points.
+- `chase` leaves the other player still and checks the host's fish flee them (as the game's rules say shrimp flee players).
 - `install` patches and restores a scratch copy of the game folder, and checks that cnc-ddraw is added when the game has none, a player's own is kept, and `--restore` puts everything back.
 - `all` runs them all.
 

@@ -572,7 +572,7 @@ pub fn sea(folder: &Path) -> bool {
     c.check("both seas have the same fish in play", !h.is_empty() && common + 2 >= h.len().max(a.len()));
     c.check(
         "the host's fish see the other player too (chase or flee their stand-in)",
-        wait_for(|| log("Host").contains("of the host's fish react to Ann"), 20.0),
+        wait_for(|| log("Host").contains("reacts to Ann at distance"), 20.0),
     );
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));
@@ -648,6 +648,46 @@ pub fn bite(folder: &Path) -> bool {
             && log("Host").matches("you ate Ann").count()
                 == log("Ann").lines().filter(|l| l.contains("eaten by Host") && !l.contains("(no:")).count(),
     );
+    sleep(1.0);
+    screenshot(host.id(), &base.join("host.png"));
+    screenshot(ann.id(), &base.join("ann.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
+/// The host's fish react to the other player as they do to the host: Ann keeps still, and
+/// the host's shrimp, which flee players (their react rules), swim away from her.
+pub fn chase(folder: &Path) -> bool {
+    let base = temp("ffmod-chase");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start::new("host", "Host"));
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut c = Checks::default();
+    c.check(
+        "both stages are running",
+        wait_for(|| log("Host").contains("playing: ") && log("Ann").contains("playing: "), 90.0),
+    );
+    let line = Regex::new(r"sea: fish (\S+) reacts to Ann at distance (\d+)").unwrap();
+    let fleeing = || {
+        // Per fish, its distances a second apart; a fish 150 pixels or more further from
+        // her within three of them.
+        let mut seen: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+        for c in line.captures_iter(&log("Host")) {
+            seen.entry(c[1].to_string()).or_default().push(c[2].parse().unwrap());
+        }
+        seen.values().any(|d| d.windows(3).any(|w| w[2] - w[0] >= 150.0))
+    };
+    c.check("the host's fish flee the other player, as they flee the host", wait_for(fleeing, 60.0));
     sleep(1.0);
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));

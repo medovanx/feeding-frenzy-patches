@@ -309,17 +309,19 @@ impl Sea {
                 *((fish as *mut u8).add(FISH_VEL_Y) as *mut f32) = 0.0;
             }
         }
-        if !self.standins.is_empty() && now.wrapping_sub(self.last_targets) > 2000 {
+        if !self.standins.is_empty() && now.wrapping_sub(self.last_targets) > 1000 {
             self.last_targets = now;
             for (id, (s, _)) in &self.standins {
-                let after = pools
-                    .iter()
-                    .flat_map(|(_, p)| p.iter())
-                    .filter(|f| alive(**f) && **f != *s && field::<Obj>(**f, FISH_TARGET) == *s)
-                    .count();
-                if after > 0 {
-                    let who = others.iter().find(|o| o.id == *id).map_or("?", |o| o.name.as_str());
-                    log!("sea: {after} of the host's fish react to {who}");
+                let who = others.iter().find(|o| o.id == *id).map_or("?", |o| o.name.as_str());
+                let (sx, sy): (f32, f32) = (field(*s, game::POS_X), field(*s, game::POS_Y));
+                for (i, (_, pool)) in pools.iter().enumerate() {
+                    for (j, &f) in pool.iter().enumerate() {
+                        if alive(f) && f != *s && field::<Obj>(f, FISH_TARGET) == *s {
+                            let (fx, fy): (f32, f32) = (field(f, game::POS_X), field(f, game::POS_Y));
+                            let dist = ((fx - sx).powi(2) + (fy - sy).powi(2)).sqrt();
+                            log!("sea: fish {i}.{j} reacts to {who} at distance {dist:.0}");
+                        }
+                    }
                 }
             }
         }

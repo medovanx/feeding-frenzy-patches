@@ -4,7 +4,8 @@
 - The host's fish see every player: in the host's game each other player has an invisible stand-in fish labelled as a player, with their size and place, so the fish chase and flee every player as they do the host. Everyone's sea shows them doing it, and a fish that catches a player there eats them in their own game.
 - A stand-in neither eats nor is eaten by the host's own fish (players eat each other through their bites).
 - Each fish's size is sent along with its place (rooms of 0.10 and older no longer show up).
-- `fftest sea` checks the host's fish react to the other player.
+- `fftest sea` checks the host's fish react to the other player, and `fftest chase` that they flee a still player.
+- `docs/two-pc-test.md`: a checklist for trying online play on two PCs.
 
 ## 0.10.2
 - Fixed: when the host's sea stops coming (the host left the room, or is on another stage), a player's game goes back to its own fish within 1.5 seconds. Before, its fish stopped spawning for the rest of the stage.

@@ -18,6 +18,7 @@
 //!   species  a stage plays with each of the seven player species as your fish
 //!   sea      the shared sea: a player's sea shows the host's fish, and eaten fish go
 //!   bite     players eat each other: a bigger fish eats another player, who dies in its game
+//!   chase    the host's fish react to another player (its shrimp flee a still player)
 //!   all      every test above
 //!
 //! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
@@ -28,7 +29,7 @@ mod tests;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(which) = args.first().cloned() else {
-        eprintln!("usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|all [game folder]");
+        eprintln!("usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|all [game folder]");
         std::process::exit(2);
     };
     let folder = match ffpatch::game_dir(args.get(1).map(String::as_str)) {
@@ -50,6 +51,7 @@ fn main() {
             "species" => tests::species(&folder),
             "sea" => tests::sea(&folder),
             "bite" => tests::bite(&folder),
+            "chase" => tests::chase(&folder),
             _ => {
                 eprintln!("no test called {name}");
                 false
@@ -58,10 +60,11 @@ fn main() {
     };
     let ok = if which == "all" {
         // Every test runs, even after one fails.
-        let results: Vec<bool> = ["bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "online"]
-            .iter()
-            .map(|t| run(t))
-            .collect();
+        let results: Vec<bool> =
+            ["bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "chase", "online"]
+                .iter()
+                .map(|t| run(t))
+                .collect();
         results.iter().all(|&ok| ok)
     } else {
         run(&which)
