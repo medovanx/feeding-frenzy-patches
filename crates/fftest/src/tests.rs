@@ -742,7 +742,8 @@ pub fn chat(folder: &Path) -> bool {
     let mut host = start(&dirs["Host"], Start::new("host", "Host"));
     sleep(3.0);
     let say = "Hello from Ann, pass the shrimp";
-    let mut ann = start(&dirs["Ann"], Start { env: vec![("FFMOD_SAY", say.to_string())], ..Start::new("join", "Ann") });
+    let env = vec![("FFMOD_SAY", say.to_string()), ("FFMOD_SAY_CANCEL", "never mind".to_string())];
+    let mut ann = start(&dirs["Ann"], Start { env, ..Start::new("join", "Ann") });
     let mut c = Checks::default();
     if wait_for(|| log("Host").contains("start screen: Waiting here: You, Ann"), 60.0) {
         sleep(0.5);
@@ -760,6 +761,10 @@ pub fn chat(folder: &Path) -> bool {
     c.check(
         "the message shows in the other player's game",
         wait_for(|| log("Host").contains(&format!("chat: Ann: {say}")), 15.0),
+    );
+    c.check(
+        "a message dropped with Esc goes nowhere",
+        !log("Host").contains("never mind") && !log("Ann").contains("chat: Ann: never mind"),
     );
     c.check("and in the sender's own", log("Ann").contains(&format!("chat: Ann: {say}")));
     let after = log("Ann");
@@ -794,7 +799,8 @@ pub fn pause(folder: &Path) -> bool {
     let mut host =
         start(&dirs["Host"], Start { env: vec![("FFMOD_PAUSE", "4,12".into())], ..Start::new("host", "Host") });
     sleep(3.0);
-    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut ann =
+        start(&dirs["Ann"], Start { env: vec![("FFMOD_TRY_RESUME", "1".into())], ..Start::new("join", "Ann") });
     let mut c = Checks::default();
     c.check(
         "both stages are running",
@@ -804,6 +810,13 @@ pub fn pause(folder: &Path) -> bool {
     c.check(
         "the other player's game pauses too",
         wait_for(|| log("Ann").contains("paused by the host") && log("Ann").contains("paused here"), 10.0),
+    );
+    c.check(
+        "while the host is paused, the other player's Resume is refused (and their game stays paused)",
+        wait_for(|| log("Ann").contains("resume refused"), 10.0)
+            && log("Ann")
+                .split_once("resume refused")
+                .is_some_and(|(_, after)| !after.lines().take(3).any(|l| l.contains("resumed here"))),
     );
     sleep(1.0);
     screenshot(ann.id(), &base.join("ann-paused.png"));

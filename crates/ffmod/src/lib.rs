@@ -215,6 +215,7 @@ struct Mod {
     host_paused: bool,
     late_at: u32,
     dropped: bool,
+    tried_resume: bool,
     drop_from: u32,
     rejoin: Option<(net::Room, u32, u32)>, // the new host's room, when last tried, tries
     in_race: Vec<i32>,                     // the host's side: players who are in the race (or were sent to it)
@@ -704,6 +705,7 @@ fn on_action(a: &str) -> bool {
         return true;
     }
     if a == "pauseResume" && st().host_paused && !st().running_remote {
+        log!("resume refused: the host paused the game");
         toast(&format!("{} paused the game: it goes on when they resume", net::host_name()));
         return true;
     }
@@ -1503,6 +1505,10 @@ fn watch_pause() {
             }
         }
         net::Role::Guest => {
+            if st().host_paused && p && std::env::var("FFMOD_TRY_RESUME").is_ok() && !st().tried_resume {
+                st().tried_resume = true;
+                run_action("pauseResume");
+            }
             // Held by the host's pause: pause here too, once the stage runs.
             if st().host_paused && !p && st().playing && t.wrapping_sub(st().pause_pressed_at) > 800 {
                 st().pause_pressed_at = t;
@@ -1881,7 +1887,9 @@ fn auto_say() {
     // SAFETY: plain Win32 calls.
     unsafe {
         let w = st().hwnd as HWND;
-        for c in saf::to_latin1(&(String::from("t") + &say + "\r")) {
+        // FFMOD_SAY_CANCEL: first a message dropped with Esc.
+        let cancel = std::env::var("FFMOD_SAY_CANCEL").map(|c| format!("t{c}\u{1b}")).unwrap_or_default();
+        for c in saf::to_latin1(&(cancel + "t" + &say + "\r")) {
             PostMessageA(w, WM_CHAR, c as WPARAM, 0);
         }
     }
@@ -2177,6 +2185,7 @@ fn init() {
             in_race: Vec::new(),
             late_at: 0,
             dropped: false,
+            tried_resume: false,
             drop_from: 0,
             rejoin: None,
             waiting_logged: String::new(),
