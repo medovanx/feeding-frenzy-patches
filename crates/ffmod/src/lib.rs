@@ -1265,14 +1265,10 @@ fn draw_overlay(display: Obj) {
         Screen::Rooms => draw_rooms(dc),
         Screen::LobbyHost | Screen::LobbyHostSaved | Screen::LobbyGuest | Screen::LobbyReady => draw_lobby(dc),
         Screen::None => {
-            if matches!(net::role(), net::Role::Host | net::Role::Guest) {
-                let n = net::roster().len();
-                let line = if net::connected() {
-                    format!("Online: {n} {} in {}'s room", if n == 1 { "player" } else { "players" }, net::host_name())
-                } else {
-                    net::status()
-                };
-                text(dc, INFO_FONT, 427, 458, &line, if net::connected() { GREEN } else { AMBER }, 1, 255);
+            // Only while joining a room, or when its connection is lost (the standings and
+            // the other fish show the room otherwise).
+            if matches!(net::role(), net::Role::Host | net::Role::Guest) && !net::connected() {
+                text(dc, INFO_FONT, 427, 458, &net::status(), AMBER, 1, 255);
             }
         }
     }

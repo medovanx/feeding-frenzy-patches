@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+- The "Online: N players in X's room" line at the bottom of the screen is gone; the bottom line shows only while joining a room or when its connection is lost.
+- A speech bubble stays below the score bar.
+
 ## 0.12.0
 - Chat: press T in a room (in the room or racing), type, Enter: the message shows for everyone at the bottom left, in the sender's colour, and in a speech bubble over the sender's fish. Esc drops it; the game does not see the keys meanwhile.
 - `fftest chat` checks a message typed mid-race shows in both games.
