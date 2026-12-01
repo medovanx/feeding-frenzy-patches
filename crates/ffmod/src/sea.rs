@@ -14,12 +14,53 @@
 //!   added to the stage, as the game's own spawn at 0x41e370 does) and put where the
 //!   host's is now, swimming at the host fish's velocity (so the game's own movement
 //!   carries it smoothly between updates); a fish the host does not have is dropped.
+//! - In the host's game every other player has a stand-in: a spare pool fish, invisible,
+//!   labelled "PlayerFish" (its class at +0x1a0, which a fish's sight check, 0x403cd0, reads
+//!   through react(other), 0x403550, for every fish in the stage's list) and given that
+//!   player's size and place. The host's fish then chase and flee every player as they do
+//!   the host's own fish, and everyone's sea shows them doing it. Stand-ins are not part of
+//!   the shared sea.
 //! - A fish eaten in a player's game is gone from the host's list too: the player's game
 //!   says so ("ate|spawner|slot"), the host drops it, and so does everyone else's sea.
 
 use crate::game::{self, Obj, field};
 use crate::{log, net};
 use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// The stand-ins in play, and the "can eat" function each hooked class had (by vtable).
+static STANDINS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static CAN_EAT: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+const FISH_CAN_EAT: usize = 0x138; // virtual: canEat(other), used by the eating pass (0x437830)
+type CanEat = unsafe extern "thiscall" fn(Obj, Obj) -> u8;
+
+fn is_standin(f: Obj) -> bool {
+    STANDINS.lock().unwrap().contains(&(f as usize))
+}
+
+/// A stand-in neither eats nor is eaten by the host's own fish: players eat each other
+/// through their bites (lib.rs), and what a stand-in "ate" would be the player's to eat.
+unsafe extern "fastcall" fn can_eat_hook(this: Obj, _edx: Obj, other: Obj) -> u8 {
+    let vt = field::<usize>(this, 0);
+    let orig = CAN_EAT.lock().unwrap().iter().find(|(v, _)| *v == vt).map(|(_, f)| *f);
+    let Some(orig) = orig else { return 0 };
+    if is_standin(this) || (is_standin(other) && this == game::player()) {
+        return 0;
+    }
+    // SAFETY: the class's own canEat.
+    unsafe { std::mem::transmute::<usize, CanEat>(orig)(this, other) }
+}
+
+/// Hook canEat on a fish's class (once per class).
+fn hook_can_eat(fish: Obj) {
+    let vt = field::<usize>(fish, 0);
+    let mut hooked = CAN_EAT.lock().unwrap();
+    if hooked.iter().any(|(v, _)| *v == vt) {
+        return;
+    }
+    let orig = game::swap_slot(vt + FISH_CAN_EAT, can_eat_hook as *const () as usize);
+    hooked.push((vt, orig));
+}
 
 // Stage manager fields.
 const STAGE_SPAWNERS: usize = 0x2a0; // vector of the stage's spawners
@@ -38,6 +79,10 @@ const FISH_VEL_X: usize = 0x11c; // velocity, pixels a second
 const FISH_VEL_Y: usize = 0x120;
 
 const SEND_EVERY_MS: u32 = 50;
+const FISH_CLASS: usize = 0x1a0; // std::string: the class other fish react to
+const FISH_SIZE: usize = 0x174; // the size fish compare (to chase or to flee)
+const FISH_OPACITY: usize = 0x48;
+const FISH_TARGET: usize = 0x344; // the fish it is reacting to (chasing or fleeing)
 
 type Revive = unsafe extern "thiscall" fn(Obj);
 type AddFish = unsafe extern "thiscall" fn(Obj, Obj, i32);
@@ -85,7 +130,11 @@ pub struct Sea {
     heard: u32, // when the host's sea (of this stage) last came
     logged: bool,
     last_count: u32,
-    online_stage: bool, // this stage was played in a room (its sea is logged)
+    online_stage: bool,
+    // The host's side: each other player's stand-in (fish, its class before).
+    standins: HashMap<i32, (Obj, String)>,
+    standins_seen: Vec<Obj>, // stand-ins that have been in play (to tell eaten from not yet in)
+    last_targets: u32,       // this stage was played in a room (its sea is logged)
 }
 
 /// How long without the host's sea before a player's game goes back to its own fish (the
@@ -107,7 +156,10 @@ impl Sea {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, (_, p))| {
-                    p.iter().enumerate().filter(|(_, f)| alive(**f)).map(move |(j, _)| format!("{i}.{j}"))
+                    p.iter()
+                        .enumerate()
+                        .filter(|(_, f)| alive(**f) && !is_standin(**f))
+                        .map(move |(j, _)| format!("{i}.{j}"))
                 })
                 .collect();
             log!("sea: in play here {} [{}]", here.len(), here.join(" "));
@@ -116,6 +168,7 @@ impl Sea {
             if !stage.is_null() {
                 self.own_fish(stage);
             }
+            self.forget_standins();
             self.target.clear();
             self.shown.clear();
             self.spawners_off = false;
@@ -126,6 +179,7 @@ impl Sea {
         let name = game::stage_name();
         if name != self.stage {
             self.stage = name.clone();
+            self.forget_standins();
             self.online_stage = net::connected();
             self.target.clear();
             self.shown.clear();
@@ -134,7 +188,10 @@ impl Sea {
             self.logged = false;
         }
         match net::role() {
-            net::Role::Host => self.host(stage, now, &name),
+            net::Role::Host => {
+                self.standins(stage, now, &name);
+                self.host(stage, now, &name)
+            }
             net::Role::Guest => self.guest(stage, now, &name),
             _ => {}
         }
@@ -151,7 +208,7 @@ impl Sea {
         let mut entries = Vec::new();
         for (i, (_, pool)) in pools(stage).iter().enumerate() {
             for (j, &fish) in pool.iter().enumerate() {
-                if !alive(fish) {
+                if !alive(fish) || self.standins.values().any(|(s, _)| *s == fish) {
                     continue;
                 }
                 entries.push(i as u8);
@@ -174,6 +231,97 @@ impl Sea {
         if !self.logged {
             self.logged = true;
             log!("sea: sending {count} fish of {name}");
+        }
+    }
+
+    /// A new stage, or out of the room: the stand-ins are no more (the pools go with the stage).
+    fn forget_standins(&mut self) {
+        self.standins.clear();
+        self.standins_seen.clear();
+        STANDINS.lock().unwrap().clear();
+    }
+
+    /// The host: a stand-in for every other player on this stage, where they are.
+    fn standins(&mut self, stage: Obj, now: u32, name: &str) {
+        let others: Vec<net::RemoteFish> = net::remotes()
+            .into_iter()
+            .filter(|o| o.age_ms < 2000 && o.state.alive != 0 && o.state.stage_name() == name)
+            .collect();
+        // Players gone, dead or elsewhere: their stand-in leaves (with its own class back).
+        let gone: Vec<i32> = self.standins.keys().filter(|id| !others.iter().any(|o| o.id == **id)).copied().collect();
+        for id in gone {
+            let (fish, class) = self.standins.remove(&id).unwrap();
+            STANDINS.lock().unwrap().retain(|f| *f != fish as usize);
+            // SAFETY: the stand-in's in-play byte and class string.
+            unsafe {
+                *((fish as *mut u8).add(FISH_ALIVE)) = 0;
+                game::assign_str((fish as *mut u8).add(FISH_CLASS) as *mut game::Str, &class);
+            }
+        }
+        let pools = pools(stage);
+        for o in &others {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.standins.entry(o.id) {
+                // A spare fish from the biggest pool.
+                let Some((spawner, fish)) = pools
+                    .iter()
+                    .max_by_key(|(_, p)| p.len())
+                    .and_then(|(s, p)| p.iter().rev().find(|f| !alive(**f)).map(|f| (*s, *f)))
+                else {
+                    continue;
+                };
+                // SAFETY: the fish's class string.
+                let class = unsafe { (*((fish as *const u8).add(FISH_CLASS) as *const game::Str)).as_string() };
+                bring_in(stage, spawner, fish);
+                game::assign_str(fish.cast::<u8>().wrapping_add(FISH_CLASS) as *mut game::Str, "PlayerFish");
+                log!("sea: {} has a stand-in in this sea (was a {class})", o.name);
+                hook_can_eat(fish);
+                if let Some(p) = std::ptr::NonNull::new(game::player()) {
+                    hook_can_eat(p.as_ptr());
+                }
+                STANDINS.lock().unwrap().push(fish as usize);
+                slot.insert((fish, class));
+            }
+            let (fish, _) = self.standins[&o.id];
+            if alive(fish) {
+                if !self.standins_seen.contains(&fish) {
+                    self.standins_seen.push(fish);
+                }
+            } else {
+                // Eaten here: the player was eaten in their own game too (their sea shows
+                // the same fish). Back in play at once.
+                let spawner = pools.iter().find(|(_, p)| p.contains(&fish)).map(|(s, _)| *s);
+                if let Some(s) = spawner {
+                    bring_in(stage, s, fish);
+                }
+                if self.standins_seen.contains(&fish) {
+                    self.standins_seen.retain(|f| *f != fish);
+                    log!("sea: {}'s stand-in was eaten in this sea", o.name);
+                }
+            }
+            // SAFETY: the stand-in's own fields and setPosition.
+            unsafe {
+                *((fish as *mut u8).add(FISH_OPACITY) as *mut f32) = 0.0;
+                if o.state.size > 0.0 {
+                    *((fish as *mut u8).add(FISH_SIZE) as *mut f32) = o.state.size;
+                }
+                std::mem::transmute::<usize, SetPos>(game::virtual_fn(fish, FISH_SET_POS))(fish, o.state.x, o.state.y);
+                *((fish as *mut u8).add(FISH_VEL_X) as *mut f32) = 0.0;
+                *((fish as *mut u8).add(FISH_VEL_Y) as *mut f32) = 0.0;
+            }
+        }
+        if !self.standins.is_empty() && now.wrapping_sub(self.last_targets) > 2000 {
+            self.last_targets = now;
+            for (id, (s, _)) in &self.standins {
+                let after = pools
+                    .iter()
+                    .flat_map(|(_, p)| p.iter())
+                    .filter(|f| alive(**f) && **f != *s && field::<Obj>(**f, FISH_TARGET) == *s)
+                    .count();
+                if after > 0 {
+                    let who = others.iter().find(|o| o.id == *id).map_or("?", |o| o.name.as_str());
+                    log!("sea: {after} of the host's fish react to {who}");
+                }
+            }
         }
     }
 

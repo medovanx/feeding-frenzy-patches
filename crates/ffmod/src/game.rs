@@ -119,6 +119,13 @@ pub fn make_str(s: &str) -> Str {
     out
 }
 
+/// Assign to a game string in place (in a game object).
+pub fn assign_str(at: *mut Str, s: &str) {
+    let b = saf::to_latin1(s);
+    // SAFETY: the game's std::string assign, on a string the game made.
+    unsafe { func::<StrAssignFn>(0x403b70)(at, b.as_ptr(), b.len()) };
+}
+
 pub fn destroy_str(s: Str) {
     if s.res >= 16 {
         let p = u32::from_le_bytes([s.buf[0], s.buf[1], s.buf[2], s.buf[3]]) as Obj;

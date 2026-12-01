@@ -1247,6 +1247,7 @@ fn send_my_state() {
         s.sx = field(p, game::SCALE_X);
         s.sy = field(p, game::SCALE_Y);
         s.alive = (s.sy.abs() > 0.01) as u8;
+        s.size = field(p, 0x174);
     }
     s.score = game::score();
     net::send_state(&s);

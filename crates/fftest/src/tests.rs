@@ -570,6 +570,10 @@ pub fn sea(folder: &Path) -> bool {
     let common = h.intersection(&a).count();
     println!("  host's sea {} fish, player's {}, {} the same", h.len(), a.len(), common);
     c.check("both seas have the same fish in play", !h.is_empty() && common + 2 >= h.len().max(a.len()));
+    c.check(
+        "the host's fish see the other player too (chase or flee their stand-in)",
+        wait_for(|| log("Host").contains("of the host's fish react to Ann"), 20.0),
+    );
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));
     // The player swims around eating; what they eat leaves the host's sea.

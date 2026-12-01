@@ -1,6 +1,6 @@
 //! Online rooms for up to five players: one hosts a room, the others find it and join.
 //!
-//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN5?", sent to
+//! Finding rooms: a player looking for rooms asks on UDP port 47321 ("FFLAN6?", sent to
 //! every network's broadcast address, to this PC and to the address in ffmod.ini); every
 //! open room answers with its name, port, player count and whether it is racing.
 //!
@@ -25,10 +25,10 @@ pub const SPECIES: i32 = 8; // fish species: 0 is the stage's own fish, 1-7 a pl
 
 const UDP_PORT: u16 = 47321;
 const TCP_PORT: u16 = 47322;
-// Version 5 shares the sea (4 added fish species, 3 colours); older games do not see these
+// Version 6 sends each fish's size (5 shared the sea, 4 added fish species, 3 colours); older games do not see these
 // rooms (and the other way round).
-const QUERY: &[u8] = b"FFLAN5?";
-const MAGIC: &str = "FFLAN5";
+const QUERY: &[u8] = b"FFLAN6?";
+const MAGIC: &str = "FFLAN6";
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
@@ -60,12 +60,13 @@ pub struct FishState {
     pub sy: f32,
     pub score: i32,
     pub alive: u8,
-    pub mode: u8, // 0 normal, 1 time attack
+    pub mode: u8,  // 0 normal, 1 time attack
+    pub size: f32, // the fish's size, as the game compares fish (+0x174)
 }
 
 impl Default for FishState {
     fn default() -> Self {
-        FishState { stage: [0; 64], x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, score: 0, alive: 0, mode: 0 }
+        FishState { stage: [0; 64], x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, score: 0, alive: 0, mode: 0, size: 0.0 }
     }
 }
 
