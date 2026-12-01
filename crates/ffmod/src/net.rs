@@ -29,8 +29,13 @@ const TCP_PORT: u16 = 47322;
 // their race themselves and players can take back Ready (6 sent each
 // fish's size, 5 shared the sea, 4 added species, 3 colours); older games do not see these
 // rooms (and the other way round).
-const QUERY: &[u8] = b"FFLAN8?";
-const MAGIC: &str = "FFLAN8";
+pub const VERSION: u32 = 8;
+const PREFIX: &str = "FFLAN"; // queries are "FFLAN<version>?", answers "FFLAN<version>|..."
+
+/// The room version this game speaks (FFMOD_PROTO overrides it, for fftest only).
+fn version() -> u32 {
+    std::env::var("FFMOD_PROTO").ok().and_then(|v| v.parse().ok()).unwrap_or(VERSION)
+}
 const MAX_NAME: usize = 24;
 
 const HELLO: u8 = 1;
@@ -125,6 +130,7 @@ pub struct Room {
     pub players: i32,
     pub max: i32,
     pub racing: bool,
+    pub version: u32, // the room's version: only a room of this game's own can be joined
 }
 
 #[derive(Clone, Debug, Default)]
@@ -597,14 +603,19 @@ fn host_thread() {
         }
         match &udp {
             Some(u) => {
+                // Any version's question gets an answer (with this room's version), so newer
+                // and older games can show the room as one they cannot join.
                 if let Ok((n, from)) = u.recv_from(&mut buf)
-                    && &buf[..n] == QUERY
+                    && let q = saf::latin1(&buf[..n])
+                    && q.starts_with(PREFIX)
+                    && q.ends_with('?')
                 {
                     // (one lock at a time: the roster code takes CLIENTS, then SHARED)
                     let room = shared().room_name.clone();
                     let players = welcomed() + 1;
                     let reply = format!(
-                        "{MAGIC}|{room}|{TCP_PORT}|{players}|{MAX_PLAYERS}|{}",
+                        "{PREFIX}{}|{room}|{TCP_PORT}|{players}|{MAX_PLAYERS}|{}",
+                        version(),
                         if RACING.load(Ordering::SeqCst) { "1" } else { "0" }
                     );
                     let _ = u.send_to(&saf::to_latin1(&reply), from);
@@ -771,6 +782,7 @@ fn guest_thread(room: Room) {
                     players: 0,
                     max: MAX_PLAYERS as i32,
                     racing: false,
+                    version: VERSION,
                 })
             };
             let line = if next.id == me {
@@ -821,15 +833,14 @@ fn browse_thread(extra: String) {
             }
             last_ask = Some(Instant::now());
             for t in &targets {
-                let _ = us.send_to(QUERY, (*t, UDP_PORT));
+                let _ = us.send_to(format!("{PREFIX}{}?", version()).as_bytes(), (*t, UDP_PORT));
             }
         }
         let Ok((n, from)) = us.recv_from(&mut buf) else { continue };
         let msg = saf::latin1(&buf[..n]);
-        if !msg.starts_with(&format!("{MAGIC}|")) {
-            continue;
-        }
-        let f: Vec<&str> = msg.split('|').collect();
+        let Some(head) = msg.strip_prefix(PREFIX) else { continue };
+        let f: Vec<&str> = head.split('|').collect();
+        let Ok(their_version) = f[0].parse::<u32>() else { continue };
         if f.len() < 6 {
             continue;
         }
@@ -840,6 +851,7 @@ fn browse_thread(extra: String) {
             max: f[4].parse().unwrap_or(MAX_PLAYERS as i32),
             racing: f[5] == "1",
             address: from.ip().to_string(),
+            version: their_version,
         };
         let mut g = shared();
         // The same room can answer on several addresses (this PC, the LAN, a VPN).

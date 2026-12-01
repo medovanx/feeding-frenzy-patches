@@ -764,7 +764,13 @@ fn on_action(a: &str) -> bool {
     }
     if let Some(i) = a.strip_prefix("onlineRoom") {
         let i: usize = i.parse().unwrap_or(usize::MAX);
-        if let Some(room) = st().rooms_shown.get(i).cloned() {
+        if let Some(room) = st().rooms_shown.get(i).cloned().filter(|r| {
+            if r.version != net::VERSION {
+                toast("That room runs another version of the patches.");
+                log!("not joining {}: room version {} (this game: {})", r.name, r.version, net::VERSION);
+            }
+            r.version == net::VERSION
+        }) {
             log!("joining {} at {}", room.name, room.address);
             st().ready = false;
             net::join_room(&room);
@@ -1152,16 +1158,14 @@ fn draw_rooms(dc: HDC) {
         text(dc, HUD_FONT, x + 14, y + 7, &r.name, WHITE, 0, 255);
         let full = r.players >= r.max;
         let right = format!("{}{} / {} players", if r.racing { "racing, " } else { "" }, r.players, r.max);
-        text(
-            dc,
-            INFO_FONT,
-            x + ROW_W - 14,
-            y + 10,
-            if full { "full" } else { &right },
-            if full { rgb(255, 170, 150) } else { GOLD },
-            2,
-            255,
-        );
+        let (label, tint) = if r.version != net::VERSION {
+            ("other version", rgb(255, 170, 150))
+        } else if full {
+            ("full", rgb(255, 170, 150))
+        } else {
+            (right.as_str(), GOLD)
+        };
+        text(dc, INFO_FONT, x + ROW_W - 14, y + 10, label, tint, 2, 255);
     }
 }
 
@@ -1409,7 +1413,9 @@ fn draw_overlay(display: Obj) {
     }
     if now() < st().toast_until {
         let t = st().toast.clone();
-        text(dc, HUD_FONT, 427, 226, &t, GOLD, 1, 255);
+        // Under the room rows on the rooms list; mid-screen otherwise.
+        let y = if st().shown == Screen::Rooms { POP_Y + ROW_Y + ROWS as i32 * ROW_STEP + 8 } else { 226 };
+        text(dc, INFO_FONT, 427, y, &t, GOLD, 1, 255);
     }
     if net::connected() && st().shown == Screen::None && !game::stage().is_null() && !st().playing {
         draw_waiting(dc);

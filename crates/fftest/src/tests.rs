@@ -909,3 +909,32 @@ pub fn blip(folder: &Path) -> bool {
     }
     !c.failed()
 }
+
+/// Rooms of another version: the host speaks an older room version (FFMOD_PROTO=7); the
+/// player still sees the room, marked "other version", and does not join it.
+pub fn version(folder: &Path) -> bool {
+    let base = temp("ffmod-version");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start { env: vec![("FFMOD_PROTO", "7".into())], ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start::new("join", "Ann"));
+    let mut c = Checks::default();
+    c.check("the player sees the other version's room", wait_for(|| log("Ann").contains("rooms listed: 1"), 40.0));
+    sleep(1.0);
+    screenshot(ann.id(), &base.join("rooms.png"));
+    c.check(
+        "and does not join it",
+        wait_for(|| log("Ann").contains("not joining Host's room: room version 7"), 20.0)
+            && !log("Ann").contains("net: In Host's room"),
+    );
+    sleep(0.5);
+    screenshot(ann.id(), &base.join("rooms-told.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshot in {}", base.display());
+    !c.failed()
+}
