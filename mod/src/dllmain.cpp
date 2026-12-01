@@ -40,7 +40,14 @@ DWORD g_lastSend = 0;
 std::string g_toast;
 DWORD g_toastUntil = 0;
 
-const char* const kSharedActions[] = {"newGame", "timeGame", "stageStart", "nextStage"};
+// Menu actions the host's game sends to the guest's (the guest waits for them).
+const char* const kSharedActions[] = {"newGame", "timeGame"};
+bool g_playing = false;   // the local stage is running (the fish has moved)
+
+std::string CurrentStageName() {
+    void* st = game::Stage();
+    return st ? std::string(((game::Str*)((char*)st + game::kStageName))->c_str()) : std::string();
+}
 
 bool IsShared(const std::string& a) {
     for (auto* s : kSharedActions)
@@ -120,27 +127,35 @@ void __fastcall ActionHook(void* self, void* /*edx*/, game::Str action) {
 // it was made for (at +0x14), so another player's click can be run with a stand-in.
 bool IsStageAction(const std::string& a) { return a == "stageStart" || a == "nextStage"; }
 
+// Continue on a stage start screen: whoever clicks first starts their own stage, and
+// starts the other player's too if they are waiting on the same stage's start screen.
+// Nothing else on the stage screens is shared, so neither game is ever pulled out of a
+// stage it is playing.
 void __fastcall StageActionHook(void* self, void* /*edx*/, game::Str action) {
     std::string a = action.c_str();
     LOG("stage action: %s%s", a.c_str(), g_runningRemote ? " (from the other player)" : "");
-    if (net::Connected() && IsShared(a) && !g_runningRemote) {
-        if (net::GetRole() == net::Role::Guest) {
-            Toast(net::PeerName() + " (the host) starts the stage");
-            game::DestroyStr(action);
-            return;
-        }
-        net::SendAction(a);
-    }
+    if (net::Connected() && a == "stageStart" && !g_runningRemote) net::SendAction("stageStart|" + CurrentStageName());
     g_origStageAction(self, action);
 }
 
+void RunStageAction(const std::string& action) {
+    void* stageMgr = game::Field<void*>(game::App(), game::kAppStage);
+    if (!stageMgr) return;
+    alignas(8) char standIn[0x40] = {};
+    *(void**)(standIn + 0x14) = stageMgr;
+    StageActionHook(standIn, nullptr, game::MakeStr(action.c_str()));
+}
+
 void RunAction(const std::string& action) {
+    if (action.rfind("stageStart|", 0) == 0) {
+        // The other player continued into a stage: follow only from that stage's start screen.
+        std::string stage = action.substr(11);
+        if (!g_playing && CurrentStageName() == stage) RunStageAction("stageStart");
+        else LOG("not following into %s (here: %s, %s)", stage.c_str(), CurrentStageName().c_str(), g_playing ? "playing" : "not playing");
+        return;
+    }
     if (IsStageAction(action)) {
-        void* stageMgr = game::Field<void*>(game::App(), game::kAppStage);
-        if (!stageMgr) return;
-        alignas(8) char standIn[0x40] = {};
-        *(void**)(standIn + 0x14) = stageMgr;
-        StageActionHook(standIn, nullptr, game::MakeStr(action.c_str()));
+        RunStageAction(action);
         return;
     }
     ActionHook((char*)game::App() + 0xc, nullptr, game::MakeStr(action.c_str()));
@@ -228,8 +243,16 @@ void DrawOverlay(void* display) {
         if (r.stage == std::string(name.c_str())) DrawGhost(dc, r);
     }
     if (stage && net::Connected() && net::Remote(r, age)) {
-        char line[96];
-        sprintf_s(line, "%s: %s", net::PeerName().c_str(), FormatScore(r.score).c_str());
+        char line[160];
+        std::string here = CurrentStageName();
+        if (r.stage[0] && here != r.stage) {
+            std::string st = r.stage;
+            size_t colon = st.find(':');
+            if (colon != std::string::npos) st = st.substr(0, colon);   // "Stage 3"
+            sprintf_s(line, "%s (%s): %s", net::PeerName().c_str(), st.c_str(), FormatScore(r.score).c_str());
+        } else {
+            sprintf_s(line, "%s: %s", net::PeerName().c_str(), FormatScore(r.score).c_str());
+        }
         DrawGameText(dc, kHudFont, 842, 88, line, RGB(255, 236, 140), 2);
     }
     if (GetTickCount() < g_toastUntil) DrawGameText(dc, kHudFont, 427, 226, g_toast, RGB(255, 236, 140), 1);
@@ -262,7 +285,7 @@ void SendMyState() {
 // Log once per stage when the player's fish starts moving (the stage is really running).
 void WatchStage() {
     static float lx = 0, ly = 0;
-    static bool playing = false;
+    bool& playing = g_playing;
     void* p = game::Player();
     if (!p) {
         playing = false;

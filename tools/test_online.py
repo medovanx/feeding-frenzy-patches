@@ -10,7 +10,8 @@ logs and screenshots of their windows, that:
   2. the guest finds the host on the network and they connect
   3. the host starts a new game and the guest's game follows
   4. both enter the stage
-  5. each draws the other player's fish
+  5. each draws the other player's fish and shows their score
+  6. the host notices when the guest closes their game
 
 Screenshots are saved next to the copies. Exit code 0 when every check passes.
 """
@@ -193,6 +194,9 @@ def main(folder: str) -> int:
         screenshot(host.pid, os.path.join(base, "host.png"))
         screenshot(guest.pid, os.path.join(base, "guest.png"))
         print("screenshots:", os.path.join(base, "host.png"), os.path.join(base, "guest.png"))
+        guest.kill()
+        check("the host notices when the guest leaves",
+              wait_for(lambda: "Guest left the game" in hl(), 15))
     finally:
         if "--keep" not in sys.argv:
             for p in (host, guest):
