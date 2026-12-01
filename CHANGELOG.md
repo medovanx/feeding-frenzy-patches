@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+- Fixed: when the host's sea stops coming (the host left the room, or is on another stage), a player's game goes back to its own fish within 1.5 seconds. Before, its fish stopped spawning for the rest of the stage.
+- `fftest sea` also checks a player's game spawns its own fish again when the host leaves.
+
 ## 0.10.1
 - Fixed: in a shared sea, a player's stage could end early ("Stage complete!") with nothing left to eat. Their spawners were switched off in a way the game also reads as "finished"; now only their spawn timers are held off.
 - The fish in the other players' seas swim smoothly: they move at the host's fish's speed between updates instead of twitching.

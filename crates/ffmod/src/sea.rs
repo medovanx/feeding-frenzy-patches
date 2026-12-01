@@ -82,9 +82,15 @@ pub struct Sea {
     shown: HashMap<(u8, u16), (f32, f32)>, // where each fish is drawn (eased towards the host's)
     eaten: HashMap<(u8, u16), u32>,        // eaten here: not brought back while the host catches up
     spawners_off: bool,
+    heard: u32, // when the host's sea (of this stage) last came
     logged: bool,
     last_count: u32,
+    online_stage: bool, // this stage was played in a room (its sea is logged)
 }
+
+/// How long without the host's sea before a player's game goes back to its own fish (the
+/// host left, or is on another stage).
+const LOST_MS: u32 = 1500;
 
 fn hash(s: &str) -> u32 {
     s.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619))
@@ -94,7 +100,22 @@ impl Sea {
     /// Every frame. `now` in milliseconds; `playing` when this game's stage runs.
     pub fn tick(&mut self, now: u32, playing: bool) {
         let stage = game::stage();
+        self.online_stage |= net::connected();
+        if !stage.is_null() && self.online_stage && now.wrapping_sub(self.last_count) > 2000 {
+            self.last_count = now;
+            let here: Vec<String> = pools(stage)
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (_, p))| {
+                    p.iter().enumerate().filter(|(_, f)| alive(**f)).map(move |(j, _)| format!("{i}.{j}"))
+                })
+                .collect();
+            log!("sea: in play here {} [{}]", here.len(), here.join(" "));
+        }
         if stage.is_null() || !net::connected() || !playing {
+            if !stage.is_null() {
+                self.own_fish(stage);
+            }
             self.target.clear();
             self.shown.clear();
             self.spawners_off = false;
@@ -105,6 +126,7 @@ impl Sea {
         let name = game::stage_name();
         if name != self.stage {
             self.stage = name.clone();
+            self.online_stage = net::connected();
             self.target.clear();
             self.shown.clear();
             self.eaten.clear();
@@ -115,17 +137,6 @@ impl Sea {
             net::Role::Host => self.host(stage, now, &name),
             net::Role::Guest => self.guest(stage, now, &name),
             _ => {}
-        }
-        if now.wrapping_sub(self.last_count) > 2000 {
-            self.last_count = now;
-            let here: Vec<String> = pools(stage)
-                .iter()
-                .enumerate()
-                .flat_map(|(i, (_, p))| {
-                    p.iter().enumerate().filter(|(_, f)| alive(**f)).map(move |(j, _)| format!("{i}.{j}"))
-                })
-                .collect();
-            log!("sea: in play here {} [{}]", here.len(), here.join(" "));
         }
     }
 
@@ -168,9 +179,16 @@ impl Sea {
 
     /// A player: make this sea the host's.
     fn guest(&mut self, stage: Obj, now: u32, name: &str) {
-        if let Some(body) = net::take_sea() {
-            self.read(&body, name);
+        if let Some(body) = net::take_sea()
+            && self.read(&body, name)
+        {
             self.target_at = now;
+            self.heard = now;
+        }
+        if self.heard == 0 || now.wrapping_sub(self.heard) > LOST_MS {
+            // No sea from the host (not yet, or it stopped): this game's own fish.
+            self.own_fish(stage);
+            return;
         }
         // Where the host's fish are now: as sent, moved on at their velocity since.
         let ahead = (now.wrapping_sub(self.target_at).min(250) as f32) / 1000.0;
@@ -247,9 +265,27 @@ impl Sea {
         }
     }
 
-    fn read(&mut self, body: &[u8], name: &str) {
+    /// Back to this game's own fish: its spawners spawn again soon (the fish copied from the
+    /// host stay and swim on their own).
+    fn own_fish(&mut self, stage: Obj) {
+        if !self.spawners_off {
+            return;
+        }
+        for (i, (s, _)) in pools(stage).iter().enumerate() {
+            // SAFETY: the spawner's spawn timer.
+            unsafe { *((*s as *mut u8).add(SPAWNER_TIMER) as *mut f32) = 0.5 + i as f32 * 0.5 };
+        }
+        self.spawners_off = false;
+        self.target.clear();
+        self.shown.clear();
+        self.heard = 0;
+        log!("sea: no sea from the host; this game's own fish again");
+    }
+
+    /// Take in the host's sea; false when it is of another stage.
+    fn read(&mut self, body: &[u8], name: &str) -> bool {
         if body.len() < 6 || u32::from_le_bytes([body[0], body[1], body[2], body[3]]) != hash(name) {
-            return; // the host is on another stage
+            return false; // the host is on another stage
         }
         let n = u16::from_le_bytes([body[4], body[5]]) as usize;
         let f = |p: usize| f32::from_le_bytes([body[p], body[p + 1], body[p + 2], body[p + 3]]);
@@ -263,6 +299,7 @@ impl Sea {
             self.target.insert(key, Seen { x: f(p + 3), y: f(p + 7), sx: f(p + 11), vx: f(p + 15), vy: f(p + 19) });
             p += ENTRY;
         }
+        true
     }
 }
 

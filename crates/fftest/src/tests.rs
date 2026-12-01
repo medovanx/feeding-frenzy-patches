@@ -580,7 +580,31 @@ pub fn sea(folder: &Path) -> bool {
     );
     screenshot(host.id(), &base.join("host-after.png"));
     screenshot(ann.id(), &base.join("ann-after.png"));
+    // The host leaves: the player's game goes back to its own fish, and they keep coming.
     kill(&mut host);
+    c.check(
+        "when the host's sea stops, the player's game spawns its own fish again",
+        wait_for(|| log("Ann").contains("this game's own fish again"), 15.0) && {
+            // A fish in play that was not in play when the host left: spawned by this game.
+            let slots = |l: &str| -> Vec<std::collections::BTreeSet<String>> {
+                l.lines()
+                    .filter_map(|x| x.split('[').nth(1))
+                    .map(|s| s.trim_end_matches(']').split_whitespace().map(String::from).collect())
+                    .collect()
+            };
+            let before = log("Ann");
+            let (old, _) = before.rsplit_once("this game's own fish again").unwrap();
+            let last_before = slots(old).pop().unwrap_or_default();
+            wait_for(
+                || {
+                    let now = log("Ann");
+                    let tail = now.rsplit("this game's own fish again").next().unwrap_or("");
+                    slots(tail).iter().any(|s| s.iter().any(|f| !last_before.contains(f)))
+                },
+                20.0,
+            )
+        },
+    );
     kill(&mut ann);
     println!("screenshots in {}", base.display());
     if c.failed() {
