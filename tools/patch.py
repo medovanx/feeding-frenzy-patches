@@ -1,4 +1,4 @@
-"""Patch Feeding Frenzy: the Online bubble on the main menu, and widescreen.
+"""Patch Feeding Frenzy: widescreen, and online play (the Online bubble, screen and ffmod.dll).
 
 Usage: python tools/patch.py [game folder]   (default: the folder above Patches)
        python tools/patch.py --restore [game folder]
@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bubble  # noqa: E402
 import saf  # noqa: E402
+import online  # noqa: E402
 import widescreen  # noqa: E402
 
 ACTION = "online"
@@ -80,6 +81,7 @@ def patch(folder: str) -> None:
 
     archive = saf.Archive.load(os.path.join(folder, "FFArchive.saf.orig"))
     add_online_bubble(archive)
+    online.add_screen(archive)
     widescreen.patch_archive(archive)
     tmp = os.path.join(folder, "FFArchive.saf.build")
     archive.save(tmp)
@@ -89,9 +91,12 @@ def patch(folder: str) -> None:
     _write(os.path.join(folder, "FFArchive.saf"), built)
 
     with open(os.path.join(folder, "FeedingFrenzy.exe.orig"), "rb") as f:
-        exe = widescreen.patch_exe(f.read())
+        exe = online.add_loader(widescreen.patch_exe(f.read()))
     _write(os.path.join(folder, "FeedingFrenzy.exe"), exe)
-    print("Patched: Online bubble on the main menu, widescreen 854 x 480")
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not online.install_dll(repo, folder):
+        print("Warning: ffmod.dll not found (build it with mod/build.bat); online play will not work")
+    print("Patched: widescreen 854 x 480, online play")
 
 
 def restore(folder: str) -> None:
