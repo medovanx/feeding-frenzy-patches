@@ -154,19 +154,17 @@ std::string FormatScore(int v) {
     return v < 0 ? "-" + s : s;
 }
 
-void DrawText(HDC dc, int x, int y, const std::string& s, COLORREF col, int size, bool center, bool right = false) {
-    HFONT f = CreateFontA(-size, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Verdana");
-    HGDIOBJ old = SelectObject(dc, f);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextAlign(dc, center ? TA_CENTER : right ? TA_RIGHT : TA_LEFT);
-    SetTextColor(dc, RGB(10, 30, 50));
-    for (int dx = -1; dx <= 1; dx++)
-        for (int dy = -1; dy <= 1; dy++)
-            if (dx || dy) TextOutA(dc, x + dx, y + dy, s.c_str(), (int)s.size());
-    SetTextColor(dc, col);
-    TextOutA(dc, x, y, s.c_str(), (int)s.size());
-    SelectObject(dc, old);
-    DeleteObject(f);
+// Text in one of the game's own fonts. align: 0 left, 1 centre, 2 right.
+constexpr const char* kInfoFont = "resources/menus/infoText14.xml";
+constexpr const char* kHudFont = "resources/hud/textFont.xml";
+
+void DrawGameText(HDC dc, const char* font, int x, int y, const std::string& s, COLORREF tint, int align) {
+    const sprites::Font* f = sprites::LoadFont(font);
+    if (!f) return;
+    int w = sprites::TextWidth(f, s);
+    if (align == 1) x -= w / 2;
+    if (align == 2) x -= w;
+    sprites::DrawString(dc, f, x, y, s, tint);
 }
 
 void DrawGhost(HDC dc, const net::FishState& r) {
@@ -196,7 +194,7 @@ void DrawGhost(HDC dc, const net::FishState& r) {
     AlphaBlend(dc, cx - w / 2, cy - h / 2, w, h, mem, 0, 0, fr.w, fr.h, bf);
     SelectObject(mem, old);
     DeleteDC(mem);
-    DrawText(dc, cx, cy - h / 2 - 16, net::PeerName(), RGB(255, 236, 140), 12, true);
+    DrawGameText(dc, kInfoFont, cx, cy - h / 2 - 20, net::PeerName(), RGB(255, 236, 140), 1);
     static bool logged = false;
     if (!logged) {
         LOG("drawing the other player's fish (%s at %.0f,%.0f)", r.stage, r.x, r.y);
@@ -214,12 +212,12 @@ void DrawOverlay(void* display) {
     if (FAILED(((GetDCFn)vt[0x44 / 4])(surf, &dc)) || !dc) return;
 
     if (g_onlineShown) {
-        DrawText(dc, 427, 258, net::Status(), RGB(255, 255, 255), 15, true);
+        DrawGameText(dc, kInfoFont, 427, 266, net::Status(), RGB(255, 255, 255), 1);
         if (net::Connected())
-            DrawText(dc, 427, 282, "Start New Game or Time Attack from the main menu", RGB(255, 236, 140), 13, true);
+            DrawGameText(dc, kInfoFont, 427, 290, "Press Back, then start New Game or Time Attack together", RGB(255, 236, 140), 1);
     } else if (net::GetRole() != net::Role::None) {
         std::string line = net::Connected() ? "Online with " + net::PeerName() : net::Status();
-        DrawText(dc, 427, 462, line, net::Connected() ? RGB(170, 255, 170) : RGB(255, 220, 160), 12, true);
+        DrawGameText(dc, kInfoFont, 427, 458, line, net::Connected() ? RGB(190, 255, 190) : RGB(255, 225, 170), 1);
     }
 
     net::FishState r;
@@ -232,9 +230,9 @@ void DrawOverlay(void* display) {
     if (stage && net::Connected() && net::Remote(r, age)) {
         char line[96];
         sprintf_s(line, "%s: %s", net::PeerName().c_str(), FormatScore(r.score).c_str());
-        DrawText(dc, 842, 90, line, RGB(255, 236, 140), 14, false, true);
+        DrawGameText(dc, kHudFont, 842, 88, line, RGB(255, 236, 140), 2);
     }
-    if (GetTickCount() < g_toastUntil) DrawText(dc, 427, 230, g_toast, RGB(255, 236, 140), 16, true);
+    if (GetTickCount() < g_toastUntil) DrawGameText(dc, kHudFont, 427, 226, g_toast, RGB(255, 236, 140), 1);
 
     ((ReleaseDCFn)vt[0x68 / 4])(surf, dc);
 }

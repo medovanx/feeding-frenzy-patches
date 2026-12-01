@@ -213,6 +213,116 @@ void Load(std::string animPath) {
 }
 }  // namespace
 
+namespace {
+std::map<std::string, Font*> g_fonts;
+}
+
+const Font* LoadFont(const std::string& xmlPath) {
+    auto it = g_fonts.find(xmlPath);
+    if (it != g_fonts.end()) return it->second->ok ? it->second : nullptr;
+    Font* f = new Font();
+    g_fonts[xmlPath] = f;
+    std::string xml, png;
+    if (!archive::Read(xmlPath, xml)) return nullptr;
+    size_t ip = xml.find("image=\"");
+    if (ip == std::string::npos) return nullptr;
+    ip += 7;
+    std::string imgPath = xml.substr(ip, xml.find('"', ip) - ip);
+    if (!archive::Read(imgPath, png)) return nullptr;
+    size_t hp = xml.find("height=\"");
+    f->height = hp == std::string::npos ? 20 : atoi(xml.c_str() + hp + 8);
+
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return nullptr;
+    std::vector<uint32_t> px;
+    UINT w = 0, h = 0;
+    bool ok = DecodeBgra(wic, png, px, w, h);
+    wic->Release();
+    if (!ok) return nullptr;
+    void* bits = nullptr;
+    f->bmp = MakeDib(w, h, &bits);
+    if (!f->bmp) return nullptr;
+    auto* d = (uint32_t*)bits;
+    for (UINT i = 0; i < w * h; i++) {
+        uint32_t c = px[i], a = c >> 24;
+        d[i] = (a << 24) | ((((c >> 16) & 0xff) * a / 255) << 16) | ((((c >> 8) & 0xff) * a / 255) << 8) | ((c & 0xff) * a / 255);
+    }
+    f->w = (int)w;
+    f->h = (int)h;
+    f->pixels.assign(d, d + w * h);
+    // Glyphs are packed row by row, each cell b+2 wide; rows are height+2 high.
+    int row = -1, x = 0;
+    size_t pos = 0;
+    while ((pos = xml.find('<', pos)) != std::string::npos) {
+        if (xml.compare(pos, 4, "<!--") == 0 && xml.find("row", pos) < xml.find("-->", pos)) {
+            row++;
+            x = 0;
+            pos += 4;
+            continue;
+        }
+        if (xml.compare(pos, 6, "<glyph") == 0 && row >= 0) {
+            size_t end = xml.find('>', pos);
+            std::string tag = xml.substr(pos, end - pos);
+            auto num = [&](const char* k) {
+                size_t q = tag.find(std::string(k) + "=\"");
+                return q == std::string::npos ? 0 : atoi(tag.c_str() + q + strlen(k) + 2);
+            };
+            int ch = num("char"), a = num("a"), b = num("b"), c = num("c");
+            if (ch >= 0 && ch < 256) f->glyphs[ch] = {x, row * (f->height + 2), a, b, c};
+            x += b + 2;
+        }
+        pos++;
+    }
+    f->ok = true;
+    return f;
+}
+
+int TextWidth(const Font* f, const std::string& s) {
+    if (!f) return 0;
+    int w = 0;
+    for (unsigned char ch : s) {
+        const auto& g = f->glyphs[ch];
+        w += g.a + g.b + g.c;
+    }
+    return w;
+}
+
+void DrawString(HDC dc, const Font* f, int x, int y, const std::string& s, COLORREF tint, BYTE alpha) {
+    if (!f) return;
+    HBITMAP bmp = f->bmp;
+    if (tint != RGB(255, 255, 255)) {
+        bmp = nullptr;
+        for (auto& t : f->tinted)
+            if (t.first == tint) bmp = t.second;
+        if (!bmp) {
+            void* bits = nullptr;
+            bmp = MakeDib(f->w, f->h, &bits);
+            auto* d = (uint32_t*)bits;
+            uint32_t tr = GetRValue(tint), tg = GetGValue(tint), tb = GetBValue(tint);
+            for (size_t i = 0; i < f->pixels.size(); i++) {
+                uint32_t c = f->pixels[i];
+                d[i] = (c & 0xff000000) | ((((c >> 16) & 0xff) * tr / 255) << 16) | ((((c >> 8) & 0xff) * tg / 255) << 8) |
+                       ((c & 0xff) * tb / 255);
+            }
+            f->tinted.push_back({tint, bmp});
+        }
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    // Tinting: draw the letters, then multiply their colour (only where the letters are).
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+    int pen = x;
+    for (unsigned char ch : s) {
+        const auto& g = f->glyphs[ch];
+        if (g.b > 0 && ch != ' ')
+            AlphaBlend(dc, pen + g.a - 1, y, g.b + 2, f->height + 2, mem, g.x, g.y, g.b + 2, f->height + 2, bf);
+        pen += g.a + g.b + g.c;
+    }
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+
 const std::vector<Frame>* Swim(const std::string& animPath) {
     std::lock_guard<std::mutex> g(g_lock);
     auto it = g_ready.find(animPath);

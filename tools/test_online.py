@@ -176,6 +176,9 @@ def main(folder: str) -> int:
               wait_for(lambda: "hooks in place" in hl() and "hooks in place" in gl(), 30))
         check("the guest finds the host and they connect",
               wait_for(lambda: "Connected to Guest" in hl() and "Connected to Host" in gl(), 40))
+        time.sleep(0.5)
+        screenshot(host.pid, os.path.join(base, "online-host.png"))
+        screenshot(guest.pid, os.path.join(base, "online-guest.png"))
         check("the host starts a new game and the guest follows",
               wait_for(lambda: "action: newGame (from the other player)" in gl(), 30))
         check("the host continues into the stage and the guest follows",

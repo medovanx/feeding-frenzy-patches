@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <string>
 #include <vector>
+#include <cstdint>
+#include <utility>
 
 namespace archive {
 
@@ -25,5 +27,28 @@ struct Frame {
 
 // Swim frames of a species (animPath), loaded on first use. Empty while loading or on failure.
 const std::vector<Frame>* Swim(const std::string& animPath);
+
+// One of the game's bitmap fonts (an XML glyph table and a PNG of white letters).
+struct Font {
+    HBITMAP bmp = nullptr;   // premultiplied BGRA
+    int height = 0;
+    struct Glyph {
+        int x, y, a, b, c;
+    };
+    Glyph glyphs[256] = {};
+    bool ok = false;
+    int w = 0, h = 0;
+    std::vector<uint32_t> pixels;            // the letters as drawn (premultiplied)
+    mutable std::vector<std::pair<COLORREF, HBITMAP>> tinted;
+};
+
+// Loads on first use (on the calling thread; fonts are small). Null if missing.
+const Font* LoadFont(const std::string& xmlPath);
+
+// Width in pixels of s in font f.
+int TextWidth(const Font* f, const std::string& s);
+
+// Draw s with its top-left at (x, y), tinted by tint (white = as drawn).
+void DrawString(HDC dc, const Font* f, int x, int y, const std::string& s, COLORREF tint, BYTE alpha = 255);
 
 }  // namespace sprites

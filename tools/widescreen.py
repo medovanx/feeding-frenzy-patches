@@ -39,6 +39,14 @@ EXE_PATCHES = [
     (0xA6824, struct.pack("<f", 73.0), struct.pack("<f", 73.0 + SHIFT)),  # growth markers
     (0xA68F4, struct.pack("<f", 79.0), struct.pack("<f", 79.0 + SHIFT)),  # growth meter
     (0xA68DC, struct.pack("<f", 435.0), struct.pack("<f", 435.0 + SHIFT)),  # ability meter
+    # The logo the game draws over its screens is placed by code at x 320 (it slides in
+    # from 320,-80 to 320,50, and sits at 320,158 or 320,150 on some screens).
+    (0x31060, struct.pack("<f", 320.0), struct.pack("<f", WIDTH / 2)),
+    (0x310FF, struct.pack("<f", 320.0), struct.pack("<f", WIDTH / 2)),
+    (0x2CBCC, struct.pack("<f", 320.0), struct.pack("<f", WIDTH / 2)),
+    (0x2CDBC, struct.pack("<f", 320.0), struct.pack("<f", WIDTH / 2)),
+    # Where a stage's fixed props go when their file gives no position: the middle of the screen.
+    (0x25D41, struct.pack("<f", 320.0), struct.pack("<f", WIDTH / 2)),
 ]
 
 WIDE_BACKDROPS = ["DeepSea", "LostCity", "PotteryCave", "StarFish", "SunkenTreasure"]
