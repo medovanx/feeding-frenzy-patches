@@ -214,6 +214,8 @@ struct Mod {
     last_state: i32,
     host_paused: bool,
     late_at: u32,
+    dropped: bool,
+    drop_from: u32,
     rejoin: Option<(net::Room, u32, u32)>, // the new host's room, when last tried, tries
     in_race: Vec<i32>,                     // the host's side: players who are in the race (or were sent to it)
     waiting_logged: String,
@@ -1840,6 +1842,22 @@ fn auto_pause() {
     }
 }
 
+/// FFMOD_DROP_AT=s (fftest): s seconds into the race, this player's connection drops.
+fn auto_drop() {
+    let Some(at) = std::env::var("FFMOD_DROP_AT").ok().and_then(|v| v.parse::<u32>().ok()) else { return };
+    if !st().playing || st().dropped {
+        return;
+    }
+    if st().drop_from == 0 {
+        st().drop_from = now();
+    }
+    if now().wrapping_sub(st().drop_from) >= at * 1000 {
+        st().dropped = true;
+        log!("auto: dropping the connection");
+        net::drop_connection();
+    }
+}
+
 /// FFMOD_SAY (fftest): once the stage runs, press T, type the message and Enter.
 fn auto_say() {
     let Ok(say) = std::env::var("FFMOD_SAY") else { return };
@@ -1968,6 +1986,7 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
     follow_late();
     auto_pilot();
     auto_say();
+    auto_drop();
     auto_pause();
     if net::connected() {
         send_my_state();
@@ -2151,6 +2170,8 @@ fn init() {
             host_paused: false,
             in_race: Vec::new(),
             late_at: 0,
+            dropped: false,
+            drop_from: 0,
             rejoin: None,
             waiting_logged: String::new(),
             was_paused: false,

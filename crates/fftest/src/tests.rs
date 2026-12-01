@@ -864,3 +864,48 @@ pub fn latejoin(folder: &Path) -> bool {
     }
     !c.failed()
 }
+
+/// A player's connection drops mid-race (as a network blip would): the host is still
+/// there, so they join it again, rather than taking over and splitting the room.
+pub fn blip(folder: &Path) -> bool {
+    let base = temp("ffmod-blip");
+    close_leftovers(&base);
+    let names = ["Host", "Ann", "Ben"];
+    let dirs: BTreeMap<&str, _> = names.iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    for (i, n) in names.iter().enumerate() {
+        make_copy(folder, &dirs[n], if i == 0 { 0 } else { 700 + 80 * i as i32 }, 40 + 60 * i as i32);
+    }
+    let log = |n: &str| read_log(&dirs[n]);
+    let mut host = start(&dirs["Host"], Start { players: 3, ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann = start(&dirs["Ann"], Start { env: vec![("FFMOD_DROP_AT", "4".into())], ..Start::new("join", "Ann") });
+    sleep(1.0);
+    let mut ben = start(&dirs["Ben"], Start::new("join", "Ben"));
+    let mut c = Checks::default();
+    c.check("all three race", wait_for(|| names.iter().all(|n| log(n).contains("playing: ")), 90.0));
+    c.check("Ann's connection drops", wait_for(|| log("Ann").contains("auto: dropping the connection"), 30.0));
+    c.check(
+        "the host is still there, so she joins it again (no takeover, no second room)",
+        wait_for(|| log("Ann").contains("back in a room: In Host's room"), 20.0)
+            && !log("Ann").contains("taking over")
+            && !log("Ben").contains("left:"),
+    );
+    c.check(
+        "she races on in the host's sea",
+        wait_for(
+            || {
+                log("Ann")
+                    .split_once("Lost the connection")
+                    .is_some_and(|(_, a)| a.contains("sea: following the host's sea"))
+            },
+            15.0,
+        ),
+    );
+    kill(&mut host);
+    kill(&mut ann);
+    kill(&mut ben);
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}

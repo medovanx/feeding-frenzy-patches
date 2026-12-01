@@ -22,6 +22,7 @@
 //!   chat     a message typed in a race shows in the other player's game
 //!   pause    the host's pause pauses the other player, and the host's resume resumes them
 //!   latejoin a player joining a room mid-race is sent to the host's stage and plays it
+//!   blip     a player's connection drops mid-race and they join the same room again
 //!   all      every test above
 //!
 //! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
@@ -33,7 +34,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(which) = args.first().cloned() else {
         eprintln!(
-            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|pause|latejoin|all [game folder]"
+            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|pause|latejoin|blip|all [game folder]"
         );
         std::process::exit(2);
     };
@@ -60,6 +61,7 @@ fn main() {
             "chat" => tests::chat(&folder),
             "pause" => tests::pause(&folder),
             "latejoin" => tests::latejoin(&folder),
+            "blip" => tests::blip(&folder),
             _ => {
                 eprintln!("no test called {name}");
                 false
@@ -70,7 +72,7 @@ fn main() {
         // Every test runs, even after one fails.
         let results: Vec<bool> = [
             "bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "chase", "chat", "pause",
-            "latejoin", "online",
+            "latejoin", "blip", "online",
         ]
         .iter()
         .map(|t| run(t))

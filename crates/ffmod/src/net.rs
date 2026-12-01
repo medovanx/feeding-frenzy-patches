@@ -654,6 +654,7 @@ fn guest_thread(room: Room) {
     let mut inbuf = Vec::new();
     let mut buf = [0u8; 4096];
     let mut rejected = false;
+    let mut said_bye = false; // the host said goodbye (it left), rather than going silent
     'conn: while !STOP.load(Ordering::SeqCst) {
         match s.read(&mut buf) {
             Ok(0) => break,
@@ -717,7 +718,10 @@ fn guest_thread(room: Room) {
                         shared().remotes.insert(body[0] as i32, (st, Instant::now()));
                     }
                 }
-                BYE => break 'conn,
+                BYE => {
+                    said_bye = true;
+                    break 'conn;
+                }
                 _ => {}
             }
         }
@@ -737,6 +741,20 @@ fn guest_thread(room: Room) {
     // The host is gone (it left, or its game or PC did): the player who joined first takes
     // over, and the others join them.
     if !stopping && !rejected && was_in {
+        // Gone silent without a goodbye: maybe it is this PC's connection that dropped, and
+        // the host is still there. Then back to the same room, rather than splitting it.
+        if !said_bye
+            && let Some(addr) =
+                (room.address.as_str(), room.port).to_socket_addrs().ok().and_then(|mut a| a.find(|x| x.is_ipv4()))
+            && TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).is_ok()
+        {
+            let line = format!("Lost the connection to {}; joining again", room.name);
+            set_status(&line);
+            event(&line);
+            shared().migration = Some(Migration::Join(room.clone()));
+            set_role(Role::None);
+            return;
+        }
         let me = MY_ID.load(Ordering::SeqCst);
         if let Some(next) = last_roster.iter().filter(|p| p.id != 0).min_by_key(|p| p.id) {
             let m = if next.id == me {
@@ -924,6 +942,14 @@ pub fn stop() {
     }
     if active {
         set_status("Not connected");
+    }
+}
+
+/// For tests (FFMOD_DROP_AT): drop this player's connection to the host, as a network blip
+/// would (no goodbye said).
+pub fn drop_connection() {
+    if let Some(s) = TO_HOST.lock().unwrap().as_ref() {
+        let _ = s.shutdown(Shutdown::Both);
     }
 }
 
