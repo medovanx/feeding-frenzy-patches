@@ -232,12 +232,6 @@ pub(crate) fn draw_icon(dc: HDC, cx: i32, cy: i32, species: i32, color: i32) {
     sprites::draw_frame(dc, &f, false, cx, cy, (f.w as f32 * s) as i32, (f.h as f32 * s) as i32, 255);
 }
 
-/// A label on one of the game's shell buttons, where its own button font lacks a letter:
-/// the title font, in the buttons' dark green.
-pub(crate) fn draw_button_label(dc: HDC, cx: i32, top: i32, label: &str) {
-    text(dc, "resources/menus/menuFont.xml", cx, top, label, rgb(34, 72, 44), 1, 255);
-}
-
 pub(crate) fn draw_lobby(dc: HDC) {
     let roster = net::roster();
     let cx = POP_X + POP_W / 2;
@@ -288,11 +282,6 @@ pub(crate) fn draw_lobby(dc: HDC) {
     let ready = roster.iter().filter(|p| p.id != 0 && p.ready).count();
     let shown = st().shown;
     let host = net::host_name();
-    match shown {
-        Screen::LobbyGuest => draw_button_label(dc, POP_X + 139, POP_Y + 334, "Ready"),
-        Screen::LobbyReady => draw_button_label(dc, POP_X + 139, POP_Y + 334, "Cancel"),
-        _ => {}
-    }
     if shown == Screen::LobbyGuest {
         text(
             dc,

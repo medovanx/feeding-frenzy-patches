@@ -150,6 +150,10 @@ struct Mod {
     wnd_unicode: bool,
     running_remote: bool, // an action another player asked for is being run
     first_frame: u32,
+    /// fftest's stand-in mouse (client point) and when it last came; GetCursorPos's import.
+    fake_mouse: (i32, i32),
+    fake_mouse_at: u32,
+    orig_get_cursor: usize,
     last_send: u32,
     toast: String,
     toast_until: u32,
@@ -305,6 +309,11 @@ fn type_char(c: u32) {
 // ---- chat -----------------------------------------------------------------------------
 
 unsafe extern "system" fn key_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == FAKE_MOUSE_MSG && !st().auto.is_empty() {
+        st().fake_mouse = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
+        st().fake_mouse_at = now();
+        return 0;
+    }
     if st().chat_typing {
         if m == WM_CHAR {
             chat_key(wp as u32);
@@ -484,6 +493,7 @@ unsafe extern "fastcall" fn present_hook(display: Obj, _edx: Obj) {
         st().first_frame = now();
     }
     wrap_window();
+    fake_mouse_hook();
     while let Some(a) = net::pop_action() {
         st().running_remote = true;
         run_action(&a);
@@ -585,6 +595,9 @@ fn init() {
             wnd_unicode: false,
             running_remote: false,
             first_frame: 0,
+            fake_mouse: (0, 0),
+            fake_mouse_at: 0,
+            orig_get_cursor: 0,
             last_send: 0,
             toast: String::new(),
             toast_until: 0,

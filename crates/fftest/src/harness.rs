@@ -221,29 +221,19 @@ pub fn kill(c: &mut Child) {
     let _ = c.wait();
 }
 
-/// Sweep the mouse over a game's window for `secs`, so its fish swims around.
+/// Sweep a stand-in mouse over a game's window for `secs`, so its fish swims around. The
+/// game is sent the points (ffmod answers its GetCursorPos with them): the PC's own mouse
+/// and focus are left alone.
 pub fn swim_mouse(pid: u32, secs: f64) {
+    const FAKE_MOUSE_MSG: u32 = WM_APP + 0x46; // as in crates/ffmod autopilot.rs
     let hwnd = window_of(pid);
-    // SAFETY: plain Win32 calls.
-    unsafe {
-        // Windows may refuse to switch focus while someone uses the PC: keep asking.
-        let t0 = Instant::now();
-        while GetForegroundWindow() != hwnd && t0.elapsed().as_secs_f64() < 5.0 {
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            sleep(0.2);
-        }
-        if GetForegroundWindow() != hwnd {
-            println!("(Windows did not give the host's window the focus; its fish may not follow the mouse)");
-        }
-        let mut pt = POINT { x: 0, y: 0 };
-        windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
-        let t0 = Instant::now();
-        while t0.elapsed().as_secs_f64() < secs {
-            let s = t0.elapsed().as_secs_f64();
-            SetCursorPos(pt.x + 427 + (300.0 * (s * 1.3).sin()) as i32, pt.y + 280 + (120.0 * (s * 2.1).sin()) as i32);
-            sleep(0.05);
-        }
+    let t0 = Instant::now();
+    while t0.elapsed().as_secs_f64() < secs {
+        let s = t0.elapsed().as_secs_f64();
+        let (x, y) = (427 + (300.0 * (s * 1.3).sin()) as i32, 280 + (120.0 * (s * 2.1).sin()) as i32);
+        // SAFETY: plain Win32 call.
+        unsafe { PostMessageW(hwnd, FAKE_MOUSE_MSG, 0, ((y as isize) << 16) | (x as isize & 0xffff)) };
+        sleep(0.05);
     }
 }
 

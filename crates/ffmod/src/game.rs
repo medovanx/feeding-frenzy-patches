@@ -1,5 +1,5 @@
 //! Addresses and helpers for FeedingFrenzy.exe (GameHouse build, 2005-07-18, no ASLR).
-//! Every address here was found in Ghidra; see docs/reverse-engineering.md.
+//! Every address here was found by reading the game's code.
 
 use std::ffi::c_void;
 

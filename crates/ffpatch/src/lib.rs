@@ -3,6 +3,7 @@
 //! of the game; nothing from the game is stored in this repo.
 
 pub mod bubble;
+pub mod button_font;
 pub mod ddraw;
 pub mod img;
 pub mod online;
@@ -49,6 +50,7 @@ pub fn build_archive(orig: &Path) -> Result<Archive, String> {
     let mut archive = Archive::load(orig)?;
     add_online_bubble(&mut archive)?;
     online::add_screen(&mut archive);
+    button_font::add_letters(&mut archive)?;
     widescreen::patch_archive(&mut archive)?;
     Ok(archive)
 }

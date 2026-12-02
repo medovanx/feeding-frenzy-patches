@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.4
+- The room's Ready and Cancel buttons are lettered in the game's button font, like Back: the font gets the l and y it lacked, cut from its own k and v.
+- fftest steers the test games' fish without the PC's mouse (they read a stand-in point instead) and no longer pulls their windows to the front.
+- A README for players, with fresh screenshots.
+
 ## 0.16.3
 - The patcher exe has an icon: the game folder's icon with a MOD badge (`bin/icon/make_icon.py` makes it; `crates/ffpatch/build.rs` puts it in the exe without a resource compiler).
 
@@ -51,7 +56,6 @@
 - Chat: press T in a room (in the room or racing), type, Enter: the message shows for everyone at the bottom left, in the sender's colour, and in a speech bubble over the sender's fish. Esc drops it; the game does not see the keys meanwhile.
 - `fftest chat` checks a message typed mid-race shows in both games.
 - The host's log names each fish reacting to a player, with its distance; `fftest chase` checks the host's fish flee a still player.
-- `docs/two-pc-test.md`: a checklist for trying online play on two PCs.
 
 ## 0.11.0
 - The host's fish see every player: in the host's game each other player has an invisible stand-in fish labelled as a player, with their size and place, so the fish chase and flee every player as they do the host. Everyone's sea shows them doing it, and a fish that catches a player there eats them in their own game.

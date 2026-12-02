@@ -194,3 +194,35 @@ pub(crate) fn auto_pilot() {
         st().step = 10;
     }
 }
+
+/// fftest steers a test copy's fish without the PC's mouse: it posts this message with a
+/// point in the window (x in the low word of lParam, y in the high), and for a second after
+/// each one the game's GetCursorPos answers that point. Only in test copies (FFMOD_AUTO).
+pub(crate) const FAKE_MOUSE_MSG: u32 = WM_APP + 0x46;
+
+/// The exe's GetCursorPos import; every mouse read in the game goes through it, then
+/// ScreenToClient on the game's window.
+const GET_CURSOR_POS_IMPORT: usize = 0x49e1e0;
+
+/// Put `fake_get_cursor_pos` in the import (once cnc-ddraw has put in its own: it is kept
+/// for when no stand-in point has come).
+pub(crate) fn fake_mouse_hook() {
+    if st().auto.is_empty() || st().orig_get_cursor != 0 || st().hwnd == 0 {
+        return;
+    }
+    st().orig_get_cursor = game::swap_slot(GET_CURSOR_POS_IMPORT, fake_get_cursor_pos as *const () as usize);
+}
+
+unsafe extern "system" fn fake_get_cursor_pos(pt: *mut POINT) -> BOOL {
+    // SAFETY: pt is the game's POINT; the original is the import that was there.
+    unsafe {
+        if st().fake_mouse_at != 0 && now().wrapping_sub(st().fake_mouse_at) < 1000 {
+            (*pt).x = st().fake_mouse.0;
+            (*pt).y = st().fake_mouse.1;
+            windows_sys::Win32::Graphics::Gdi::ClientToScreen(st().hwnd as HWND, pt);
+            return 1;
+        }
+        let orig: unsafe extern "system" fn(*mut POINT) -> BOOL = std::mem::transmute(st().orig_get_cursor);
+        orig(pt)
+    }
+}
