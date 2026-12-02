@@ -24,6 +24,7 @@
 //!   latejoin a player joining a room mid-race is sent to the host's stage and plays it
 //!   blip     a player's connection drops mid-race and they join the same room again
 //!   version  a room of another version shows as "other version" and is not joined
+//!   edit     a player in a room changes their name, colour and species, and the host gets them
 //!   all      every test above
 //!
 //! Screenshots are saved next to the copies (in %TEMP%). Exit code 0 when every check passes.
@@ -35,7 +36,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(which) = args.first().cloned() else {
         eprintln!(
-            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|pause|latejoin|blip|version|all [game folder]"
+            "usage: fftest online|resume|name|screens|bubble|install|species|sea|bite|chase|chat|pause|latejoin|blip|version|edit|all [game folder]"
         );
         std::process::exit(2);
     };
@@ -72,6 +73,7 @@ fn main() {
             "latejoin" => tests::latejoin(&folder),
             "blip" => tests::blip(&folder),
             "version" => tests::version(&folder),
+            "edit" => tests::edit(&folder),
             _ => {
                 eprintln!("no test called {name}");
                 false
@@ -82,7 +84,7 @@ fn main() {
         // Every test runs, even after one fails.
         let results: Vec<bool> = [
             "bubble", "install", "name", "resume", "screens", "species", "sea", "bite", "chase", "chat", "pause",
-            "latejoin", "blip", "version", "online",
+            "latejoin", "blip", "version", "edit", "online",
         ]
         .iter()
         .map(|t| run(t))

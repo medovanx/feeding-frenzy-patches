@@ -13,6 +13,8 @@ pub(crate) enum Screen {
     LobbyHostSaved,
     LobbyGuest,
     LobbyReady,
+    /// Your name, colour and species, changed from inside a room (Edit).
+    Profile,
 }
 
 impl Screen {
@@ -25,6 +27,7 @@ impl Screen {
             Screen::LobbyHostSaved => "config\\onlineLobbyHostSaved.xml",
             Screen::LobbyGuest => "config\\onlineLobbyGuest.xml",
             Screen::LobbyReady => "config\\onlineLobbyReady.xml",
+            Screen::Profile => "config\\onlineProfile.xml",
         }
     }
     pub(crate) fn is_host_lobby(self) -> bool {
@@ -149,6 +152,14 @@ pub(crate) fn on_action(a: &str) -> bool {
             if st().save.ok {
                 run_action(&format!("resume|{}|{}", st().save.mode, st().save.stage));
             }
+            return true;
+        }
+        "onlineEdit" => {
+            show_screen(Screen::Profile);
+            return true;
+        }
+        "onlineEditDone" => {
+            show_online_home();
             return true;
         }
         "onlineLeave" => {

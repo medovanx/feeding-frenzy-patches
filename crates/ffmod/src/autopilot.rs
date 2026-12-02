@@ -192,6 +192,36 @@ pub(crate) fn auto_pilot() {
     } else if step == 9 && since > 1500 {
         run_action("onlineReady");
         st().step = 10;
+    } else if step == 8
+        && since > 1500
+        && let Ok(edit) = std::env::var("FFMOD_EDIT")
+    {
+        // FFMOD_EDIT=name|colour|species steps (fftest edit): Edit in the room, change all
+        // three, and go back to the room.
+        run_action("onlineEdit");
+        st().typing = edit;
+        st().step_at = now();
+        st().step = 30;
+    } else if step == 30 && since > 1500 {
+        let parts: Vec<String> = st().typing.split('|').map(String::from).collect();
+        run_action(&format!("onlineColor{}", parts.get(1).map_or("0", |s| s)));
+        for _ in 0..parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0) {
+            run_action("onlineSpeciesNext");
+        }
+        run_action("onlineName");
+        let name = "\u{8}".repeat(32) + &parts[0] + "\r"; // clear the old name first
+        // SAFETY: plain Win32 calls.
+        unsafe {
+            for c in saf::to_latin1(&name) {
+                PostMessageA(st().hwnd as HWND, WM_CHAR, c as WPARAM, 0);
+            }
+        }
+        st().step_at = now();
+        st().step = 31;
+    } else if step == 31 && since > 1500 {
+        run_action("onlineEditDone");
+        log!("auto: edited in the room");
+        st().step = 32;
     }
 }
 
@@ -207,10 +237,54 @@ const GET_CURSOR_POS_IMPORT: usize = 0x49e1e0;
 /// Put `fake_get_cursor_pos` in the import (once cnc-ddraw has put in its own: it is kept
 /// for when no stand-in point has come).
 pub(crate) fn fake_mouse_hook() {
-    if st().auto.is_empty() || st().orig_get_cursor != 0 || st().hwnd == 0 {
+    if st().auto.is_empty() {
+        return;
+    }
+    leave_the_mouse_alone();
+    if st().orig_get_cursor != 0 || st().hwnd == 0 {
         return;
     }
     st().orig_get_cursor = game::swap_slot(GET_CURSOR_POS_IMPORT, fake_get_cursor_pos as *const () as usize);
+}
+
+/// The exe's SetCursorPos and ClipCursor imports. The game puts the mouse on your fish and
+/// keeps it in its window; in a test copy that would take the PC's mouse away from whoever
+/// uses it, so test copies do neither. Checked every frame: cnc-ddraw puts its own hooks in
+/// these imports once it starts.
+const SET_CURSOR_POS_IMPORT: usize = 0x49e1ec;
+const CLIP_CURSOR_IMPORT: usize = 0x49e1d8;
+
+static BLOCKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Logs the first time the game tries each (so fftest's logs show it was kept from it).
+fn blocked(bit: u8, what: &str) {
+    if BLOCKED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
+        log!("mouse: kept the game from {what} (a test copy leaves the PC's mouse alone)");
+    }
+}
+
+unsafe extern "system" fn no_set_cursor_pos(_x: i32, _y: i32) -> BOOL {
+    blocked(1, "moving the mouse");
+    1
+}
+
+unsafe extern "system" fn no_clip_cursor(r: *const RECT) -> BOOL {
+    if !r.is_null() {
+        blocked(2, "keeping the mouse in its window");
+    }
+    1
+}
+
+pub(crate) fn leave_the_mouse_alone() {
+    for (slot, f) in [
+        (SET_CURSOR_POS_IMPORT, no_set_cursor_pos as *const () as usize),
+        (CLIP_CURSOR_IMPORT, no_clip_cursor as *const () as usize),
+    ] {
+        // SAFETY: an import slot of the exe.
+        if unsafe { *(slot as *const usize) } != f {
+            game::swap_slot(slot, f);
+        }
+    }
 }
 
 unsafe extern "system" fn fake_get_cursor_pos(pt: *mut POINT) -> BOOL {

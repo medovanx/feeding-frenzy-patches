@@ -67,7 +67,7 @@ const WIDE_BACKDROPS: [&str; 5] = ["DeepSea", "LostCity", "PotteryCave", "StarFi
 /// The menu background is SunkenTreasure/bgImg.jpg cropped at (156, 20).
 const MENU_CROP: (f64, f64) = (156.0, 20.0);
 
-pub const SCREENS: [&str; 22] = [
+pub const SCREENS: [&str; 23] = [
     "mainmenu",
     "credits",
     "gameover",
@@ -90,6 +90,7 @@ pub const SCREENS: [&str; 22] = [
     "onlinelobbyhostsaved",
     "onlinelobbyguest",
     "onlinelobbyready",
+    "onlineprofile",
 ];
 pub const HUD_WIDE: &str = "resources/hud/hudBgWide.png";
 

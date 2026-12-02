@@ -493,7 +493,10 @@ pub(crate) fn watch_room() {
         }
     }
     let in_room = matches!(net::role(), net::Role::Host | net::Role::Guest);
-    if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady) && !in_room && st().rejoin.is_none() {
+    if matches!(st().shown, Screen::LobbyGuest | Screen::LobbyReady | Screen::Profile)
+        && !in_room
+        && st().rejoin.is_none()
+    {
         st().ready = false;
         show_screen(Screen::Online);
     }

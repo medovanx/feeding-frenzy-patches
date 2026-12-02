@@ -611,11 +611,21 @@ pub fn sea(folder: &Path) -> bool {
         let inside = line.split('[').nth(1)?.trim_end_matches(']');
         Some(inside.split_whitespace().map(String::from).collect())
     };
+    // Each game logs its sea every two seconds, not at the same moment, and a fish eaten or
+    // spawned in between makes two snapshots differ: compare them until they agree.
     sleep(4.0);
-    let (h, a) = (in_play(&log("Host")).unwrap_or_default(), in_play(&log("Ann")).unwrap_or_default());
-    let common = h.intersection(&a).count();
-    println!("  host's sea {} fish, player's {}, {} the same", h.len(), a.len(), common);
-    c.check("both seas have the same fish in play", !h.is_empty() && common + 2 >= h.len().max(a.len()));
+    let mut seen = (0, 0, 0);
+    let same = wait_for(
+        || {
+            let (h, a) = (in_play(&log("Host")).unwrap_or_default(), in_play(&log("Ann")).unwrap_or_default());
+            let common = h.intersection(&a).count();
+            seen = (h.len(), a.len(), common);
+            !h.is_empty() && common + 2 >= h.len().max(a.len())
+        },
+        15.0,
+    );
+    println!("  host's sea {} fish, player's {}, {} the same", seen.0, seen.1, seen.2);
+    c.check("both seas have the same fish in play", same);
     c.check(
         "the host's fish see the other player too (chase or flee their stand-in)",
         wait_for(|| log("Host").contains("reacts to Ann at distance"), 40.0),
@@ -942,6 +952,55 @@ pub fn blip(folder: &Path) -> bool {
 
 /// Rooms of another version: the host speaks an older room version (FFMOD_PROTO=7); the
 /// player still sees the room, marked "other version", and does not join it.
+/// A player in a room clicks Edit, changes their name, fish colour and species, and goes
+/// back: the host gets all three at once, and the player is still in the room and ready.
+pub fn edit(folder: &Path) -> bool {
+    let base = temp("ffmod-edit");
+    close_leftovers(&base);
+    let dirs: BTreeMap<&str, _> = ["Host", "Ann"].iter().map(|n| (*n, base.join(n.to_lowercase()))).collect();
+    make_copy(folder, &dirs["Host"], 0, 40);
+    make_copy(folder, &dirs["Ann"], 870, 40);
+    let log = |n: &str| read_log(&dirs[n]);
+    // Three players expected, so the host waits rather than starting the race.
+    let mut host = start(&dirs["Host"], Start { players: 3, ..Start::new("host", "Host") });
+    sleep(3.0);
+    let mut ann =
+        start(&dirs["Ann"], Start { env: vec![("FFMOD_EDIT", "Annie|4|2".into())], ..Start::new("join", "Ann") });
+    let mut c = Checks::default();
+    c.check("the player joins the room and is ready", wait_for(|| log("Host").contains("Ann is ready"), 50.0));
+    c.check(
+        "Edit in the room opens the name, colour and species screen",
+        wait_for(|| log("Ann").contains("screen: config\\onlineProfile.xml"), 15.0),
+    );
+    sleep(2.0);
+    screenshot(ann.id(), &base.join("edit.png"));
+    c.check(
+        "the host gets the new name, colour and species",
+        wait_for(|| log("Host").contains("changed their fish: now Annie, colour 4, species 2"), 15.0),
+    );
+    c.check(
+        "Back returns the player to the room, still ready",
+        wait_for(
+            || {
+                log("Ann")
+                    .split_once("screen: config\\onlineProfile.xml")
+                    .is_some_and(|(_, after)| after.contains("screen: config\\onlineLobbyReady.xml"))
+            },
+            10.0,
+        ) && !log("Host").contains("Ann is not ready"),
+    );
+    sleep(1.0);
+    screenshot(host.id(), &base.join("host-room.png"));
+    screenshot(ann.id(), &base.join("room.png"));
+    kill(&mut host);
+    kill(&mut ann);
+    println!("screenshots in {}", base.display());
+    if c.failed() {
+        dump_logs(&dirs);
+    }
+    !c.failed()
+}
+
 pub fn version(folder: &Path) -> bool {
     let base = temp("ffmod-version");
     close_leftovers(&base);

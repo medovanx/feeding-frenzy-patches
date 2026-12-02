@@ -29,7 +29,7 @@ const TCP_PORT: u16 = 47322;
 // their race themselves and players can take back Ready (6 sent each
 // fish's size, 5 shared the sea, 4 added species, 3 colours); older games do not see these
 // rooms (and the other way round).
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 const PREFIX: &str = "FFLAN"; // queries are "FFLAN<version>?", answers "FFLAN<version>|..."
 
 /// The room version this game speaks (FFMOD_PROTO overrides it, for fftest only).
@@ -48,6 +48,7 @@ const ROSTER: u8 = 7;
 const READY: u8 = 8;
 const SEA: u8 = 9; // host -> players: the fish in the host's sea (see sea.rs)
 const UNREADY: u8 = 10; // player -> host: not ready after all
+const PROFILE: u8 = 11; // player -> host: a new name, fish colour or species (as hello)
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -482,6 +483,26 @@ fn host_handle(key: u64, kind: u8, body: &[u8]) -> bool {
             send(&mut c.out, WELCOME, &[new_id as u8]);
             drop(clients);
             event(&format!("{name} joined the room"));
+            publish_roster();
+            true
+        }
+        PROFILE => {
+            // [u8 colour][u8 species] then the name, as in hello.
+            let color = body.first().map_or(0, |&c| c as i32 % COLORS);
+            let species = body.get(1).map_or(0, |&s| s as i32 % SPECIES);
+            let name = clean_name(&saf::latin1(body.get(2..).unwrap_or(&[])));
+            let old = {
+                let mut clients = CLIENTS.lock().unwrap();
+                let c = clients.get_mut(&key).unwrap();
+                let old = c.name.clone();
+                if !name.trim().is_empty() {
+                    c.name = name;
+                }
+                c.color = color;
+                c.species = species;
+                (old, c.name.clone())
+            };
+            log!("{} changed their fish: now {}, colour {color}, species {species}", old.0, old.1);
             publish_roster();
             true
         }
@@ -926,6 +947,38 @@ pub fn join_room(room: &Room) {
     shared().room_name = room.name.clone();
     let room = room.clone();
     spawn(move || guest_thread(room));
+}
+
+/// A new name, fish colour or species while in a room: the host puts it in the player list
+/// everyone gets (and the room is renamed when it is the host's).
+pub fn set_profile(name: &str, color: i32, species: i32) {
+    {
+        let mut g = shared();
+        g.my_name = clean_name(name);
+        g.my_color = if (0..COLORS).contains(&color) { color } else { 0 };
+        g.my_species = if (0..SPECIES).contains(&species) { species } else { 0 };
+    }
+    match role() {
+        Role::Host => {
+            {
+                let mut g = shared();
+                g.room_name = format!("{}'s room", g.my_name);
+            }
+            publish_roster();
+        }
+        Role::Guest => {
+            let (name, color, species) = {
+                let g = shared();
+                (g.my_name.clone(), g.my_color, g.my_species)
+            };
+            let mut body = vec![color as u8, species as u8];
+            body.extend(saf::to_latin1(&name));
+            if let Some(s) = TO_HOST.lock().unwrap().as_mut() {
+                send(s, PROFILE, &body);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn set_ready(ready: bool) {

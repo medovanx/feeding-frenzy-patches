@@ -159,7 +159,7 @@ struct Mod {
     toast_until: u32,
     playing: bool, // the local stage is running (the fish has moved)
     save: SavedRace,
-    screens: [Obj; 7],
+    screens: [Obj; 8],
     shown: Screen,
     rooms_shown: Vec<net::Room>,
     ready: bool,
@@ -288,7 +288,13 @@ fn finish_editing(keep: bool) {
         st().name = n.clone();
         ini_put("online", "name", &n);
         log!("name: {n}");
+        send_profile();
     }
+}
+
+/// In a room, the others get a new name, colour or species at once.
+fn send_profile() {
+    net::set_profile(&st().name, st().color, st().species);
 }
 
 fn type_char(c: u32) {
@@ -381,6 +387,7 @@ fn set_species(s: i32) {
     st().species = s;
     ini_put("online", "species", &s.to_string());
     log!("species: {s} ({})", SPECIES[s as usize].0);
+    send_profile();
 }
 
 fn set_color(c: i32) {
@@ -390,6 +397,7 @@ fn set_color(c: i32) {
     st().color = c;
     ini_put("online", "color", &c.to_string());
     log!("color: {c} ({})", COLOR_NAMES[c as usize]);
+    send_profile();
 }
 
 // ---- online screens -------------------------------------------------------------------
@@ -443,6 +451,7 @@ fn draw_overlay(display: Obj) {
             }
             draw_name_and_color(dc);
         }
+        Screen::Profile => draw_name_and_color(dc),
         Screen::Rooms => draw_rooms(dc),
         Screen::LobbyHost | Screen::LobbyHostSaved | Screen::LobbyGuest | Screen::LobbyReady => draw_lobby(dc),
         Screen::None => {
@@ -603,7 +612,7 @@ fn init() {
             toast_until: 0,
             playing: false,
             save: SavedRace::default(),
-            screens: [std::ptr::null_mut(); 7],
+            screens: [std::ptr::null_mut(); 8],
             shown: Screen::None,
             rooms_shown: Vec::new(),
             ready: false,
@@ -696,6 +705,9 @@ fn init() {
         std::sync::atomic::Ordering::Relaxed,
     );
     st().orig_set_unsafe_eat = game::swap_slot(game::PLAYER_UNSAFE_EAT_SLOT, set_unsafe_eat_hook as *const () as usize);
+    if !st().auto.is_empty() {
+        autopilot::leave_the_mouse_alone();
+    }
     if !game::fix_message_loop() {
         log!("message loop not as expected: left alone");
     }

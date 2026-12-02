@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+- **Edit** in the room: change your name, fish colour and species without leaving it. The others see the change at once, in the room and in the race (your own fish takes its new look from the next stage).
+- Rooms of 0.16 and older show as "other version" (the room talks one more message).
+- `fftest edit` checks it.
+- Test copies of the game no longer move or lock the PC's mouse (the game puts the mouse on your fish and keeps it in its window; a test copy now does neither), and `fftest sea` compares the two seas until they agree rather than once.
+
 ## 0.16.4
 - The room's Ready and Cancel buttons are lettered in the game's button font, like Back: the font gets the l and y it lacked, cut from its own k and v.
 - fftest steers the test games' fish without the PC's mouse (they read a stand-in point instead) and no longer pulls their windows to the front.

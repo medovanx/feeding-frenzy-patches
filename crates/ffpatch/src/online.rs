@@ -108,6 +108,11 @@ fn screen(name: &str, title: &str, body: &str) -> String {
     )
 }
 
+/// Edit, in the room: change your name, colour and species without leaving it.
+fn edit() -> String {
+    small(214, 332, "Edit", "onlineEdit")
+}
+
 fn back(action: &str) -> String {
     small(319, 332, "Back", action)
 }
@@ -165,6 +170,7 @@ pub fn screens() -> Vec<(&'static str, String)> {
                     + &info(332, 238, "Time Attack")
                     + &small(124, 258, "Go", "onlineGoNew")
                     + &small(332, 258, "Go", "onlineGoTime")
+                    + &edit()
                     + &back("onlineLeave")),
             ),
         ),
@@ -180,6 +186,7 @@ pub fn screens() -> Vec<(&'static str, String)> {
                     + &small(84, 258, "Go", "onlineGoNew")
                     + &small(228, 258, "Go", "onlineGoSaved")
                     + &small(372, 258, "Go", "onlineGoTime")
+                    + &edit()
                     + &back("onlineLeave")),
             ),
         ),
@@ -187,11 +194,35 @@ pub fn screens() -> Vec<(&'static str, String)> {
         (
             "config/onlinelobbyguest.xml",
             // Ready and Cancel use the l and y added to the button font (button_font.rs).
-            screen("OnlineLobbyGuest", "Room", &(small(139, 332, "Ready", "onlineReady") + &back("onlineLeave"))),
+            screen(
+                "OnlineLobbyGuest",
+                "Room",
+                &(small(110, 332, "Ready", "onlineReady") + &edit() + &back("onlineLeave")),
+            ),
         ),
         (
             "config/onlinelobbyready.xml",
-            screen("OnlineLobbyReady", "Room", &(small(139, 332, "Cancel", "onlineUnready") + &back("onlineLeave"))),
+            screen(
+                "OnlineLobbyReady",
+                "Room",
+                &(small(110, 332, "Cancel", "onlineUnready") + &edit() + &back("onlineLeave")),
+            ),
+        ),
+        // Edit, from inside a room: your name, fish colour and species, as on the Online
+        // screen; the others see the change at once. Back returns to the room.
+        (
+            "config/onlineprofile.xml",
+            screen(
+                "OnlineProfile",
+                "Your Fish",
+                &(info(228, 44, "The others in the room see your changes at once.")
+                    + &label(NAME_X - 12, NAME_Y + 9, "Name")
+                    + &button("onlineName", NAME_X, NAME_Y, "onlineName")
+                    + &swatches
+                    + &button("onlineSpeciesPrev", ARROW_PREV_X, ARROW_Y, "onlineSpeciesPrev")
+                    + &button("onlineSpeciesNext", ARROW_NEXT_X, ARROW_Y, "onlineSpeciesNext")
+                    + &back("onlineEditDone")),
+            ),
         ),
     ]
 }

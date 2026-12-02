@@ -13,7 +13,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 | Widescreen | The game drawn at 854 × 480 (16:9): the ocean fills the screen, menus centred, HUD bar widened |
 | Sharp fullscreen | [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) scales the game to your monitor instead of switching it to 640 × 480; windowed works too |
 | Online rooms | Create a room or pick one from the rooms list, on your network or over a VPN; up to 5 players |
-| Your fish | Pick your name, your fish's colour and its species (any of the game's seven player fish) |
+| Your fish | Pick your name, your fish's colour and its species (any of the game's seven player fish), before joining or with **Edit** in the room |
 | One shared sea | Everyone swims in the host's sea: the same fish in the same places, and a fish someone eats is gone for everyone |
 | Eat each other | A fish at least 20% bigger than another player's can eat them |
 | Racing | Live standings for everyone; stages start together |
@@ -44,7 +44,7 @@ Everyone installs the same release (the Online screen shows its version at the b
 
 1. One player clicks **Create** to open a room. Windows may ask whether Feeding Frenzy may use the network: allow it.
 2. The others click **Connect** and pick the room from the list.
-3. Players click **Ready**; the host clicks **Go** under **New Game** or **Time Attack**.
+3. Players click **Ready**; the host clicks **Go** under **New Game** or **Time Attack**. **Edit** in the room changes your name, colour or species without leaving it.
 4. On a stage's start screen, **Continue** starts the stage for everyone waiting there.
 
 Not on the same network? Use a VPN that puts you on one (Radmin VPN, ZeroTier and the like). If a room still does not show up, put the host's address in `ffmod.ini` next to `FeedingFrenzy.exe`:
