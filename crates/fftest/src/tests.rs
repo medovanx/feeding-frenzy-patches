@@ -81,6 +81,12 @@ pub fn online(folder: &Path) -> bool {
         "all five games load ffmod.dll and hook the game",
         every(&|l| l.contains("hooks in place"), &PLAYERS, 40.0),
     );
+    // Rarely (once in a few hundred starts) a game stays on a black screen as it starts up:
+    // name it, rather than leave it to fail everything after.
+    if !every(&|l| l.contains("-> 1"), &PLAYERS, 40.0) {
+        let stuck: Vec<&str> = PLAYERS.iter().copied().filter(|n| !log(n).contains("-> 1")).collect();
+        c.check(&format!("every game gets to its menus (stuck starting up: {})", stuck.join(", ")), false);
+    }
     c.check(
         "every player finds the host's room in the rooms list",
         every(&|l| l.contains("rooms listed: 1"), guests, 40.0),

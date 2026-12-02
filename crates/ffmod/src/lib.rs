@@ -683,6 +683,9 @@ fn init() {
         std::sync::atomic::Ordering::Relaxed,
     );
     st().orig_set_unsafe_eat = game::swap_slot(game::PLAYER_UNSAFE_EAT_SLOT, set_unsafe_eat_hook as *const () as usize);
+    if !game::fix_message_loop() {
+        log!("message loop not as expected: left alone");
+    }
     log!("hooks in place");
 }
 

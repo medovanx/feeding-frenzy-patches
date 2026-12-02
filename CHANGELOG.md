@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2
+- Fixed: a game started while another window had the focus could stay on a black screen for good. Its message loop asks whether a message waits, then takes it; through cnc-ddraw the message was sometimes gone by then, and the game waited for the next one, which a window in the background with no input never gets. The message is now taken without waiting.
+- `fftest online` names a game stuck starting up, rather than failing every check after it.
+
 ## 0.16.1
 - Fixed: every game in a room could quit at once when the race began. A Continue sent while the sender's stage was still loading was run by the other games before theirs had loaded, which ends the game. A Continue now only goes out, and is only followed, once the stage's start screen is up.
 - The Online screen shows the patches' version at its bottom left, so players can check they run the same release.

@@ -229,6 +229,63 @@ pub fn load_screen(xml_path: &str) -> Obj {
     }
 }
 
+/// Overwrite the exe's code at `at` with `new`, if it still holds `old`.
+pub fn patch_code(at: usize, old: &[u8], new: &[u8]) -> bool {
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    // SAFETY: at is code in the exe, checked against the bytes expected there.
+    unsafe {
+        if std::slice::from_raw_parts(at as *const u8, old.len()) != old {
+            return false;
+        }
+        let mut prot = 0;
+        VirtualProtect(at as *const c_void, new.len(), PAGE_EXECUTE_READWRITE, &mut prot);
+        std::ptr::copy_nonoverlapping(new.as_ptr(), at as *mut u8, new.len());
+        VirtualProtect(at as *const c_void, new.len(), prot, &mut prot);
+        true
+    }
+}
+
+/// The game's message loop (0x46d300) asks PeekMessage (no remove) whether a message waits,
+/// then takes it with GetMessage. Through cnc-ddraw's hooks the message Peek saw is sometimes
+/// gone by then, and GetMessage waits for the next: in a window in the background, with no
+/// input, that never comes and the game stays black as it starts up. This takes the message
+/// with Peek (remove) instead, and hands back an empty one when there is none.
+unsafe extern "system" fn get_message(
+    msg: *mut windows_sys::Win32::UI::WindowsAndMessaging::MSG,
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    min: u32,
+    max: u32,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, WM_QUIT};
+    type PeekFn = unsafe extern "system" fn(
+        *mut windows_sys::Win32::UI::WindowsAndMessaging::MSG,
+        windows_sys::Win32::Foundation::HWND,
+        u32,
+        u32,
+        u32,
+    ) -> windows_sys::Win32::Foundation::BOOL;
+    // SAFETY: 0x49e208 is the exe's PeekMessageA import (cnc-ddraw's hook, once it is in).
+    unsafe {
+        let peek: PeekFn = std::mem::transmute(*(PEEK_MESSAGE_IMPORT as *const usize));
+        if peek(msg, hwnd, min, max, PM_REMOVE) != 0 {
+            return ((*msg).message != WM_QUIT) as i32;
+        }
+        std::ptr::write_bytes(msg, 0, 1); // WM_NULL to no window: dispatching it does nothing
+        1
+    }
+}
+
+const PEEK_MESSAGE_IMPORT: usize = 0x49e208;
+
+/// Point the message loop's GetMessage at `get_message`: `mov edi, [GetMessageA]` becomes
+/// `mov edi, get_message`.
+pub fn fix_message_loop() -> bool {
+    let mut new = vec![0xbf];
+    new.extend_from_slice(&(get_message as *const () as u32).to_le_bytes());
+    new.push(0x90);
+    patch_code(0x46d2e4, &[0x8b, 0x3d, 0x10, 0xe2, 0x49, 0x00], &new)
+}
+
 /// Replace a vtable slot; returns what was there.
 pub fn swap_slot(slot: usize, f: usize) -> usize {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
