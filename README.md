@@ -1,6 +1,8 @@
+<p align="center"><img src="crates/ffpatch/icon.png" width="128" alt="The patcher's icon: the Feeding Frenzy fish with a MOD badge"></p>
+
 # Feeding Frenzy Patches
 
-Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up to five players. This repo holds only the patch tools and code: every image and menu change is built from your own copy of the game when you install, and nothing from the game is stored here.
+Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up to five players. This repo holds only the patch tools and code: every image and menu change is built from your own copy of the game when you install, and nothing else from the game is stored here, apart from the patcher's icon (the game's logo and fish with a MOD badge).
 
 ![Widescreen main menu with the new Online bubble](screenshots/menu.png)
 

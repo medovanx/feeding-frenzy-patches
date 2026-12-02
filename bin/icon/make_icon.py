@@ -1,4 +1,5 @@
-"""Make the patcher's icon (crates/ffpatch/icon.ico): the game folder's icon with a MOD badge.
+"""Make the patcher's icon (crates/ffpatch/icon.ico, and icon.png for the README): the game
+folder's icon with a MOD badge.
 
     python bin/icon/make_icon.py "O:/Games/Feeding Frenzy 1/folderico-p14088.ico"
 """
@@ -22,4 +23,5 @@ d.text(((x0 + x1) / 2 - d.textlength("MOD", font=font) / 2, (y0 + y1) / 2 - 24),
 sizes = [256, 128, 64, 48, 32, 24, 16]
 imgs = [img.resize((n, n), Image.LANCZOS) for n in sizes]
 imgs[0].save(OUT, sizes=[(n, n) for n in sizes], append_images=imgs[1:])
+imgs[1].save(os.path.join(os.path.dirname(OUT), "icon.png"))
 print("wrote", os.path.normpath(OUT))
