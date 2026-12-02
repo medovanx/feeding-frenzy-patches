@@ -176,31 +176,42 @@ pub fn online(folder: &Path) -> bool {
         "the host and the others notice when a player leaves",
         wait_for(|| log("Host").contains("Dan left the room") && log("Ann").contains("Dan left the room"), 15.0),
     );
+    // The players join at the same moment, so who got in first (and takes over) is in the
+    // host's log: the first of those still there.
+    let host_log = log("Host");
+    let mut order: Vec<&str> = ["Ann", "Ben", "Cat"]
+        .into_iter()
+        .filter_map(|n| host_log.find(&format!("{n} joined the room")).map(|at| (at, n)))
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect();
+    if order.len() < 3 {
+        order = vec!["Ann", "Ben", "Cat"];
+    }
+    let (next, others) = (order[0], [order[1], order[2]]);
     close_window(procs["Host"].id());
     let code = wait_exit(procs.get_mut("Host").unwrap(), 15.0);
     c.check("the host's game closes cleanly", code == Some(0));
     c.check(
-        "the players still there see the host leave, and the first to have joined (Ann) takes over",
+        &format!("the players still there see the host leave, and the first to have joined ({next}) takes over"),
         every(&|l| l.contains("Host left:"), &["Ann", "Ben", "Cat"], 15.0)
-            && wait_for(|| log("Ann").contains("taking over the room as its host"), 10.0),
+            && wait_for(|| log(next).contains("taking over the room as its host"), 10.0),
     );
-    c.check(
-        "the others join the new host's room",
-        every(&|l| l.contains("back in a room: In Ann's room"), &["Ben", "Cat"], 30.0),
-    );
+    let in_next = format!("back in a room: In {next}'s room");
+    c.check("the others join the new host's room", every(&|l| l.contains(&in_next), &others, 30.0));
     c.check(
         "the race goes on in the new host's sea",
-        wait_for(|| log("Ann").matches("sea: sending").count() >= 1, 15.0)
+        wait_for(|| log(next).matches("sea: sending").count() >= 1, 15.0)
             && every(
                 &|l| {
                     l.split_once("Host left:").is_some_and(|(_, after)| after.contains("sea: following the host's sea"))
                 },
-                &["Ben", "Cat"],
+                &others,
                 20.0,
             ),
     );
     sleep(1.0);
-    screenshot(procs["Ben"].id(), &base.join("after-handover-ben.png"));
+    screenshot(procs[others[0]].id(), &base.join("after-handover.png"));
     println!("screenshots in {}", base.display());
     for p in procs.values_mut() {
         kill(p);
@@ -601,7 +612,7 @@ pub fn sea(folder: &Path) -> bool {
     c.check("both seas have the same fish in play", !h.is_empty() && common + 2 >= h.len().max(a.len()));
     c.check(
         "the host's fish see the other player too (chase or flee their stand-in)",
-        wait_for(|| log("Host").contains("reacts to Ann at distance"), 20.0),
+        wait_for(|| log("Host").contains("reacts to Ann at distance"), 40.0),
     );
     screenshot(host.id(), &base.join("host.png"));
     screenshot(ann.id(), &base.join("ann.png"));

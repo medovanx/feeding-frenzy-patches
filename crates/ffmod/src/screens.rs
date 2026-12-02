@@ -387,6 +387,9 @@ pub(crate) fn draw_name_and_color(dc: HDC) {
     let label = format!("Fish colour: {}", COLOR_NAMES[st().color as usize]);
     text(dc, INFO_FONT, POP_X + POP_W / 2, POP_Y + SWATCH_Y + SWATCH + 6, &label, name_color(st().color), 1, 255);
     draw_preview(dc, &shown);
+    // Which release this is, so players can check they run the same one (bottom left, by Back).
+    let release = concat!("Patches v", env!("CARGO_PKG_VERSION"));
+    text(dc, INFO_FONT, POP_X + 24, POP_Y + 342, release, WHITE, 0, 140);
 }
 
 // The preview: your fish swimming beside the Create and Connect buttons, between the

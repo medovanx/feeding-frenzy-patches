@@ -46,6 +46,14 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // The tests play the ffmod.dll in the game folder: say so when it is not the one built
+    // next to fftest (run ffpatch from there first).
+    let built = std::env::current_exe().ok().and_then(|e| std::fs::read(e.with_file_name("ffmod.dll")).ok());
+    if let Some(built) = built
+        && std::fs::read(folder.join("ffmod.dll")).ok().as_ref() != Some(&built)
+    {
+        println!("(the game folder's ffmod.dll is not the one built next to fftest: run that ffpatch first)");
+    }
     let run = |name: &str| -> bool {
         println!("== {name}");
         match name {

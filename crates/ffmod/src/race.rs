@@ -63,7 +63,7 @@ pub(crate) fn is_stage_action(a: &str) -> bool {
 pub(crate) unsafe extern "fastcall" fn stage_action_hook(this: Obj, _edx: Obj, action: Str) {
     let a = action.as_string();
     log!("stage action: {a}{}", if st().running_remote { " (from another player)" } else { "" });
-    if net::connected() && a == "stageStart" && !st().running_remote {
+    if net::connected() && a == "stageStart" && !st().running_remote && !game::stage().is_null() {
         net::send_action(&format!("stageStart|{}", game::stage_name()));
     }
     // SAFETY: the game's own handler.
@@ -71,8 +71,11 @@ pub(crate) unsafe extern "fastcall" fn stage_action_hook(this: Obj, _edx: Obj, a
 }
 
 pub(crate) fn run_stage_action(action: &str) {
-    let stage_mgr: Obj = field(game::app(), 0x20);
+    // Only once the stage has loaded and its start screen is up (App state 4): run while it
+    // is still loading (state 2), the stage's start ends the game.
+    let stage_mgr = game::stage();
     if stage_mgr.is_null() {
+        log!("not running {action}: no stage is up here");
         return;
     }
     #[repr(C, align(8))]
@@ -210,7 +213,9 @@ pub(crate) fn run_action(action: &str) {
     if let Some(stage) = action.strip_prefix("stageStart|") {
         // Another player continued into a stage: follow only from that stage's start screen.
         let here = game::stage_name();
-        if !st().playing && here == stage {
+        if stage.is_empty() {
+            log!("not following a Continue from a stage that had not loaded");
+        } else if !st().playing && here == stage {
             run_stage_action("stageStart");
         } else if !st().playing && here.is_empty() {
             // Still loading (a slow PC): follow once this stage's start screen is up.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1
+- Fixed: every game in a room could quit at once when the race began. A Continue sent while the sender's stage was still loading was run by the other games before theirs had loaded, which ends the game. A Continue now only goes out, and is only followed, once the stage's start screen is up.
+- The Online screen shows the patches' version at its bottom left, so players can check they run the same release.
+- fftest: `online` checks the handover goes to whoever really joined first (they join at the same moment), `sea` gives the fish longer to meet the other player, and fftest says when the game folder's `ffmod.dll` is not the one built next to it.
+
 ## 0.16.0
 - A player whose connection drops for a moment while the host is still there joins the same room again, instead of taking it over and splitting the room.
 - The rooms list shows rooms of another patch version as "other version", with a line under the rows saying to update; they are not joined.

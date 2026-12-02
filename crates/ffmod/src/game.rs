@@ -163,6 +163,13 @@ pub fn filter_ctor() -> FilterCtorFn {
     unsafe { func(FILTER_CTOR) }
 }
 
+/// The App's state: 0 starting up, 1 in the menus, 2 while a stage loads, 4 once its start
+/// screen is up and while playing (-1 before the App exists).
+pub fn state() -> i32 {
+    let a = app();
+    if a.is_null() { -1 } else { field(a, APP_STATE) }
+}
+
 /// The current stage manager, or null when not playing.
 pub fn stage() -> Obj {
     let a = app();

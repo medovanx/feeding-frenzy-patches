@@ -17,13 +17,13 @@ pub(crate) fn post_key(c: u8) {
 pub(crate) fn tour() {
     let t = now().wrapping_sub(st().first_frame);
     let step = st().step;
-    if step == 0 && t > 4000 {
+    if step == 0 && t > 4000 && game::state() == 1 {
         // Straight to the first stage (newGame would open the stage chooser once stages
         // have been reached on this PC).
         game::start_game(if st().auto == "timetour" { 1 } else { 0 }, 0);
         log!("tour: stage start screen");
         st().step = 1;
-    } else if step == 1 && t > 9000 {
+    } else if step == 1 && t > 9000 && !game::stage().is_null() {
         run_action("stageStart");
         st().step = 2;
     } else if step == 2 && t > 15000 {
@@ -165,11 +165,12 @@ pub(crate) fn auto_pilot() {
         run_action(&how);
         st().step_at = now();
         st().step = 4;
-    } else if auto == "join" && st().late_at != 0 && now().wrapping_sub(st().late_at) > 3000 {
+    } else if auto == "join" && st().late_at != 0 && now().wrapping_sub(st().late_at) > 3000 && !game::stage().is_null()
+    {
         // Sent to a race already on: Continue into it.
         st().late_at = 0;
         run_action("stageStart");
-    } else if step == 4 && since > 5000 {
+    } else if step == 4 && since > 5000 && !game::stage().is_null() {
         run_action("stageStart");
         st().step = 5;
     } else if step == 2 && auto == "join" && st().shown == Screen::Rooms && !st().rooms_shown.is_empty() {
