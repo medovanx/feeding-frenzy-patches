@@ -29,7 +29,7 @@ Patches for Feeding Frenzy (2005): true 16:9 widescreen, and online races for up
 <tr><td align="center"><img src="screenshots/gameplay.png" width="260"><br>Widescreen</td><td align="center"><img src="screenshots/online.png" width="260"><br>Name, colour and species</td><td align="center"><img src="screenshots/rooms.png" width="260"><br>Rooms list</td></tr>
 <tr><td align="center"><img src="screenshots/lobby.png" width="260"><br>The room</td><td align="center"><img src="screenshots/race.png" width="260"><br>Racing: standings, and Ben ate you</td><td align="center"><img src="screenshots/chat.png" width="260"><br>Chat</td></tr>
 <tr><td align="center"><img src="screenshots/bite.png" width="260"><br>Eating another player</td><td align="center"><img src="screenshots/pause.png" width="260"><br>Host pause</td><td align="center"><img src="screenshots/waiting.png" width="260"><br>Waiting for the others</td></tr>
-<tr><td align="center"><img src="screenshots/saved-race.png" width="260"><br>Saved race</td><td align="center"><img src="screenshots/ready.png" width="260"><br>Ready, waiting for the host</td><td align="center"><img src="screenshots/species.png" width="260"><br>Playing as Max</td></tr>
+<tr><td align="center"><img src="screenshots/saved-race.png" width="260"><br>Saved race</td><td align="center"><img src="screenshots/ready.png" width="260"><br>Ready, waiting for the host</td><td align="center"><img src="screenshots/edit.png" width="260"><br>Edit in the room</td></tr>
 </table>
 
 ## Install
