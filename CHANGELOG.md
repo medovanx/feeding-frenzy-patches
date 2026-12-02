@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.16.3
+- The patcher exe has an icon: the game folder's icon with a MOD badge (`bin/icon/make_icon.py` makes it; `crates/ffpatch/build.rs` puts it in the exe without a resource compiler).
+
 ## 0.16.2
 - Fixed: a game started while another window had the focus could stay on a black screen for good. Its message loop asks whether a message waits, then takes it; through cnc-ddraw the message was sometimes gone by then, and the game waited for the next one, which a window in the background with no input never gets. The message is now taken without waiting.
 - `fftest online` names a game stuck starting up, rather than failing every check after it.
